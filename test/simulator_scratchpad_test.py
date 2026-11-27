@@ -17,8 +17,6 @@ logging.basicConfig(level=logging.CRITICAL)  # tool implementations log expected
 import unittest
 import uuid
 
-from pathlib import Path
-
 from src.constants import *
 from src.context.agent_context import AgentContext
 from src.tool.file_io_support import check_read_only

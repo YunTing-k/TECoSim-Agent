@@ -19,9 +19,7 @@ import unittest
 
 from argparse import Namespace
 
-from src.agent.agent_types import (
-    EXPLORER_AGENT_LABEL, PERMISSION_PRESETS, SCHEDULER_AGENT_LABEL, SUPPORTED_TYPES, SUPPORTED_TYPES_DESC,
-    WORKER_AGENT_LABEL)
+from src.agent.agent_types import (PERMISSION_PRESETS, SUPPORTED_TYPES, SUPPORTED_TYPES_DESC)
 from src.agent.subagent import SubAgent
 from src.constants import *
 from src.context.agent_context import AgentContext
@@ -100,11 +98,6 @@ class TestSubagentToolPermissionConsistency(SimulatorTestBase):
             with self.subTest(subagent_type=subagent_type):
                 self.assertIn(subagent_type, known)
                 self.assertIsInstance(perms, tuple)
-
-
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
 
 
 if __name__ == "__main__":

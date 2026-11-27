@@ -23,7 +23,7 @@ from rich.style import Style
 from src.tool.file_io_support import (
     _highlight_and_wrap_edit, _render_normal_block, _render_diff_block,
     _create_diff_styles, _char_display_width, _sanitize_control,
-    _display_width, _slice_by_width, fill_str_line,
+    _display_width, fill_str_line,
 )
 
 

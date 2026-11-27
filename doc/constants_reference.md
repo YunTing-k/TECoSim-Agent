@@ -31,6 +31,7 @@ Agent tools and internal operations return standardized status labels for unifie
 | `TASK_COMPLETED_LABEL` | `completed` | Scoreboard 任务已完成 / Scoreboard task is completed |
 | `TASK_DELETED_LABEL` | `deleted` | Scoreboard 任务已删除 / Scoreboard task is deleted |
 | `RUN_PENDING_LABEL` | `PENDING` | 仿真运行等待中 / Simulation run is pending |
+| `RUN_RUNNING_LABEL` | `RUNNING` | 仿真运行进行中 / Simulation run is running |
 | `RUN_CANCELLED_LABEL` | `CANCELLED` | 仿真运行被取消 / Simulation run was cancelled |
 | `RUN_TIMEOUT_LABEL` | `TIMEOUT` | 仿真运行超时 / Simulation run timed out |
 | `RUN_RUNTIME_ERROR_LABEL` | `RUNTIME_ERROR` | 仿真运行发生运行时错误 / Simulation run encountered a runtime error |
@@ -41,7 +42,7 @@ Agent tools and internal operations return standardized status labels for unifie
 > **状态流转说明 | Status Flow**
 > - 工具操作状态 / Tool operation status: `FAIL` / `FALLBACK` / `SUCCESS` / `DENIED` / `DISABLED` / `TRUNCATED` / `TIMEOUT` are mutually exclusive; one per invocation
 > - Scoreboard 任务状态 / Scoreboard task status: `pending → in_progress → completed` (irreversible); any status can be marked as `deleted`
-> - 仿真运行状态 / Simulation run status: `PENDING → DONE` / `CANCELLED` / `TIMEOUT` / `RUNTIME_ERROR`
+> - 仿真运行状态 / Simulation run status: `PENDING → RUNNING → DONE` / `CANCELLED` / `TIMEOUT` / `RUNTIME_ERROR`
 > - 设计状态 / Design status: `EDITING` (not simulatable) / `READY` (simulatable). `init_design` creates a design whose first revision is `READY`; `launch_sim` refuses any revision that is not `READY`
 
 ---
@@ -507,7 +508,7 @@ These constants control the agent's core identity and basic behavior:
 |----------|---------|-------------|
 | `TECOSIM_AGENT_MAJOR_VERSION` | `0` | Agent 主版本号 / Agent major version |
 | `TECOSIM_AGENT_MINOR_VERSION` | `3` | Agent 次版本号 / Agent minor version |
-| `TECOSIM_AGENT_UPDATE_VERSION` | `11` | Agent 更新版本号 / Agent update version |
+| `TECOSIM_AGENT_UPDATE_VERSION` | `12` | Agent 更新版本号 / Agent update version |
 | `CRON_TASK_ID_LEN` | `8` | 定时任务 ID 长度 / Cron task ID length |
 | `AGENT_PATH` | 动态（exe 所在目录或项目根目录）/ Dynamic (exe dir or project root) | Agent 根路径，所有相对路径解析的基础 / Agent root path; base for all relative path resolution |
 | `AGENT_EXECUTE` | `"TECoSim-Agent"` / `"python -m src.main"` | Agent 可执行命令（预构建 exe / 源码运行）/ Agent executable command (pre-built exe / source run) |
@@ -529,8 +530,12 @@ These constants control the agent's core identity and basic behavior:
 | `TASKS_NAME` | `"tasks.json"` | Scoreboard 任务持久化文件名（存于 session 目录）/ Scoreboard task persistence file name (under session dir) |
 | `RUNS_NAME` | `"runs.json"` | 仿真运行记录持久化文件名 / Simulation run records persistence file name |
 | `DESIGNS_NAME` | `"designs.json"` | 面板设计持久化文件名 / Panel design persistence file name |
+| `RUN_CONFIG_NAME` | `"run.json"` | 每次运行生成的 run 级配置文件 / Per-run generated run-level config file name |
 | `SIM_DESIGN_NAME` | `"design"` | 仿真设计目录名 / Simulation design directory name |
 | `SIM_RUN_NAME` | `"run"` | 仿真运行目录名 / Simulation run directory name |
+| `SIM_RUN_DATA_DIR_NAME` | `"data"` | run 目录下的仿真数据目录 / Simulator data directory under a run folder |
+| `SIM_RUN_VIDEO_DIR_NAME` | `"video"` | run 目录下的输出视频目录 / Output video directory under a run folder |
+| `SIM_RUN_VIDEO_FILE_NAME` | `"output.mp4"` | run 输出视频文件名 / Output video file name of a run |
 | `SIM_SCRATCHPAD_SUFFIX` | `".scratchpad"` | 修改修订的暂存目录后缀，路径为 `design<id>/<rev>.scratchpad` / Scratchpad dir suffix of a modified revision, path is `design<id>/<rev>.scratchpad` |
 | `SIM_DESIGN_ENCODING_DEFAULT` | `utf-8` | 设计配置文件（json）读写默认编码 / Default encoding for reading/writing design config (json) files |
 | `ASK_USER_QUESTION_MAX_QUESTION` | `4` | 单次提问最多问题数 / Max questions per ask_user_question call |

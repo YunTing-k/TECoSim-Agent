@@ -28,6 +28,7 @@ Revision:
 2026.7.31      Yu Huang      2.5      Support of configuring LLM's top_p
 2026.8.1-2     Yu Huang      2.6      Support of inserting messages during LLM request, LLM response display and tool calls
 2026.8.31      Yu Huang      2.7      Add number format with unit of K/M/B(G)/T
+2026.10.5      Yu Huang      2.8      Add LLM API request timing (llm_request_start/end_time) shared by stream and non-stream paths
 
 Details:
 ---------
@@ -39,6 +40,7 @@ surfaces (insert bar rendering + Ctrl+C forwarding).
 """
 import random
 import logging
+import time
 
 from openai import OpenAI
 from rich.console import Console
@@ -136,7 +138,10 @@ def request_loop_main(client: OpenAI, ctx: AgentContext):
         else:
             params["extra_body"] = {"thinking": {"type": "disabled"}}
     ctx.total_llm_requests += 1
+    ctx.llm_request_start_time = time.perf_counter()
     response = client.chat.completions.create(**params)
+    if not ctx.api_configs["MAIN_MODEL_STREAM"]:
+        ctx.llm_request_end_time = time.perf_counter()
     return response
 
 

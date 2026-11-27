@@ -14,6 +14,7 @@ Revision:
 2026.6.29      Yu Huang      1.2      Add start_time and elapsed_s fields for subagent duration tracking
 2026.9.27      Yu Huang      1.3      Add read-only simulation tools to explorer (check_simulator/query_design/query_run)
 2026.9.27      Yu Huang      1.4      Grant worker all usable permissions & update subagent type descriptions
+2026.10.5      Yu Huang      1.5      Add tk_per_s field to SubAgentProgress for subagent TUI display
 
 Details:
 ---------
@@ -48,6 +49,7 @@ class SubAgentProgress:
     tool_calls_done: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    tk_per_s: float = 0.0
     last_activity: float = 0.0
     start_time: float = 0.0
     elapsed_s: float = 0.0
@@ -65,6 +67,7 @@ class SubAgentProgress:
             "tool_calls_done": self.tool_calls_done,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
+            "tk_per_s": self.tk_per_s,
             "last_activity": self.last_activity,
             "start_time": self.start_time,
             "elapsed_s": self.elapsed_s,
@@ -84,6 +87,7 @@ class SubAgentProgress:
             tool_calls_done=d.get("tool_calls_done", 0),
             input_tokens=d.get("input_tokens", 0),
             output_tokens=d.get("output_tokens", 0),
+            tk_per_s=d.get("tk_per_s", 0.0),
             last_activity=d.get("last_activity", 0.0),
             start_time=d.get("start_time", 0.0),
             elapsed_s=d.get("elapsed_s", 0.0),

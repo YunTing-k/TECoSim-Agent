@@ -7,7 +7,7 @@ The fixtures are hermetic and side-effect free:
 - `SESSION_PATH` is redirected to a temporary directory, so nothing is written under the real `session/` folder.
 - The simulator path points at a synthetic config set built from `simulator_param.DESIGN_CONFIG_SCHEMAS`, so no
   TECoSim installation is required.
-- `subprocess` is always replaced by a fake in the tests that need it, so `TECoSim.exe` / `clean.bat` never run.
+- `subprocess` is always replaced by a fake in the tests that need it, so `TECoSim` / `clean.bat` never run.
 Temporary files are removed in `addCleanup`, so they are cleaned up even when an assertion fails.
 """
 import io
@@ -56,12 +56,36 @@ def read_config(path: str) -> dict:
 
 
 class FakeProc:
-    """stand-in for subprocess.Popen so the simulator is never actually launched"""
+    """stand-in for subprocess.Popen so the simulator is never actually launched
+
+    If `--log-file <path>` is present in argv, `communicate()` writes a small simulator log there, mirroring the real
+    simulator's extra log sink. stdout is redirected to DEVNULL by the launcher, so `communicate()` returns `None` for it.
+    """
     returncode = 0
-    args = ["TECoSim.exe"]
+
+    def __init__(self, argv=None, **kwargs):
+        self.args = list(argv) if argv is not None else ["TECoSim"]
+        self.kwargs = kwargs
+        self._simulator_log_path = None
+        for idx, arg in enumerate(self.args):
+            if arg == "--log-file" and idx + 1 < len(self.args):
+                self._simulator_log_path = self.args[idx + 1]
+            elif isinstance(arg, str) and arg.startswith("--log-file="):
+                self._simulator_log_path = arg.split("=", 1)[1]
 
     def communicate(self, timeout=None):
-        return b"[info] fake stdout", b"[info] fake stderr"
+        if self._simulator_log_path:
+            os.makedirs(os.path.dirname(self._simulator_log_path), exist_ok=True)
+            with open(self._simulator_log_path, "w", encoding="utf-8") as f:
+                f.write("[2026-10-18 00:00:00.000] [proc:1 thd:1] [main.cpp:1->main] [info] fake simulator log\n")
+                f.write("[2026-10-18 00:00:01.000] [proc:1 thd:1] [main.cpp:2->main] [error] fake simulator error\n")
+        return None, b"[info] fake stderr"
+
+    def terminate(self):
+        pass
+
+    def kill(self):
+        pass
 
 
 class SimulatorTestBase(unittest.TestCase):
@@ -82,6 +106,10 @@ class SimulatorTestBase(unittest.TestCase):
 
         self.sim_path = os.path.join(self.tmpdir, "sim")
         build_design_configs(os.path.join(self.sim_path, "config"))
+
+        self.video_in_path = os.path.join(self.tmpdir, "input.mov")
+        with open(self.video_in_path, "wb") as f:
+            f.write(b"fake video content")
 
         self.design_man = DesignManager()
         self.design_man.session_uuid = self.session_uuid

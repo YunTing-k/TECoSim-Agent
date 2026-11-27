@@ -36,6 +36,7 @@ Revision:
 2026.8.26      Yu Huang      3.3      Add builtin commands of /rewind
 2026.8.31      Yu Huang      3.4      Add number format with unit of K/M/B(G)/T % Add builtin command /wechatCDNList
 2026.9.27      Yu Huang      3.5      Add design status display in /designList & Color the design status in /designList (ready/editing)
+2026.10.5      Yu Huang      3.6      Add tk/s display to /agentList entries
 
 Details:
 ---------
@@ -178,7 +179,8 @@ def cmd_context(args: list[str], ctx: AgentContext, board: Scoreboard, console: 
     cmd_str.append(" ├─Last round total tokens of this session (main agent): ", style=f"white")
     cmd_str.append(f"{format_number(ctx.last_tokens)}\n", style=f"bold {MAJOR_COLOR2}")
     cmd_str.append(" └─Last round's context usage of this session (main agent): ", style=f"white")
-    cmd_str.append(f"{ctx_usage:.3f} %", style=f"bold {MAJOR_COLOR2}")
+    # float() pins the type for the IDE (ctx_usage is always numeric, but its inferred union trips the format-spec check)
+    cmd_str.append(f"{float(ctx_usage):.3f} %", style=f"bold {MAJOR_COLOR2}")
     cmd_str.append(" (", style=f"white")
     cmd_str.append(f"{format_number(ctx.last_input_tokens)}", style=f"bold {MAJOR_COLOR2}")
     cmd_str.append(" out of ", style=f"white")
@@ -791,8 +793,11 @@ def cmd_skills_loaded(args: list[str], ctx: AgentContext, board: Scoreboard, con
 
 
 def skill_bound_command(name: str, func: Callable, *args, **kwargs):
-    """crete a partial function for loading skills"""
+    """create a named partial for loading skills (register() reads __name__ for its duplicate check)"""
     bound_func = partial(func, *args, **kwargs)
+    # functools.partial objects accept attribute assignment (they expose __dict__) and register()
+    # reads __name__ from them — the IDE just does not model this.
+    # noinspection PyUnresolvedReferences
     bound_func.__name__ = name
     return bound_func
 
@@ -1448,10 +1453,11 @@ def cmd_agent_list(args: list[str], ctx: AgentContext, board: Scoreboard, consol
             cmd_str.append(f"{format_number(p.input_tokens, 1)}", style=f"bright_black")
             cmd_str.append(f"  ↓ ", style=f"{MAJOR_COLOR1}")
             cmd_str.append(f"{format_number(p.output_tokens, 1)}", style=f"bright_black")
+            if p.tk_per_s > 0.0:
+                cmd_str.append(f" ({format_number(p.tk_per_s, 1)} tk/s)", style=f"bright_black")
             if p.current_tool:
                 cmd_str.append(f"\n └─current on: ", style="white")
-                cmd_str.append(f"{p.current_tool}", style="bright_black")
-            cmd_str.append("\n\n")
+                cmd_str.append(f"{p.current_tool}\n", style="bright_black")
 
     if archived:
         cmd_str.append(f"Archived Subagents\n", style=f"bold {MAJOR_COLOR2}")
@@ -1479,6 +1485,8 @@ def cmd_agent_list(args: list[str], ctx: AgentContext, board: Scoreboard, consol
             cmd_str.append(f"{format_number(p.input_tokens, 1)}", style=f"bright_black")
             cmd_str.append(f"  ↓ ", style=f"{MAJOR_COLOR1}")
             cmd_str.append(f"{format_number(p.output_tokens, 1)}", style=f"bright_black")
+            if p.tk_per_s > 0.0:
+                cmd_str.append(f" ({format_number(p.tk_per_s, 1)} tk/s)", style=f"bright_black")
             if p.current_tool:
                 cmd_str.append(f"\n └─last on: ", style="white")
                 cmd_str.append(f"{p.current_tool}\n", style="bright_black")

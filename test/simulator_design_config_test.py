@@ -40,7 +40,7 @@ class TestDesignCompleteness(SimulatorTestBase):
 
     def test_unconditional_required_list(self):
         self.assertEqual(DESIGN_CONFIG_REQUIRED,
-                         ["run.json", "model_param.json", "panel_param.json", "simulation_param.json"])
+                         ["model_param.json", "panel_param.json", "simulation_param.json"])
 
     def test_missing_unconditional_file(self):
         for name in DESIGN_CONFIG_REQUIRED:
@@ -78,7 +78,7 @@ class TestDesignCompleteness(SimulatorTestBase):
         self.assertIn("heat_flux.json", info)
 
     def test_conditional_files_not_required_when_disabled(self):
-        """extra_hflux / extra_hcontact stay false (0) and couple_type stays 0, so only the 4 core files are needed"""
+        """extra_hflux / extra_hcontact stay false (0) and couple_type stays 0, so only the 3 core files are needed"""
         os.remove(os.path.join(self.design_path, "heat_contact.json"))
         os.remove(os.path.join(self.design_path, "heat_flux.json"))
         os.remove(os.path.join(self.design_path, "pdn_injection.json"))
@@ -133,14 +133,14 @@ class TestDesignCompleteness(SimulatorTestBase):
         panel = read_config(panel_path)
         panel.pop("p_width")
         write_config(panel_path, panel)
-        run_path = os.path.join(self.design_path, "run.json")
-        run = read_config(run_path)
-        run.pop("cuda_device")
-        write_config(run_path, run)
+        model_path = os.path.join(self.design_path, "model_param.json")
+        model = read_config(model_path)
+        model.pop("m1_imax")
+        write_config(model_path, model)
         ok, info = self.check()
         self.assertFalse(ok)
         self.assertIn("panel_param.json -> p_width", info)
-        self.assertIn("run.json -> cuda_device", info)
+        self.assertIn("model_param.json -> m1_imax", info)
 
     def test_every_schema_field_is_required(self):
         """the checker derives required fields from the schemas, so a field added to simulator_param.py is checked too"""
@@ -170,20 +170,19 @@ class TestDesignCompleteness(SimulatorTestBase):
                 write_config(path, backup)
 
     def test_invalid_json_is_reported_with_file_name(self):
-        with open(os.path.join(self.design_path, "run.json"), "w", encoding="utf-8") as f:
+        with open(os.path.join(self.design_path, "panel_param.json"), "w", encoding="utf-8") as f:
             f.write("{not json")
         ok, info = self.check()
         self.assertFalse(ok)
-        self.assertIn("run.json", info)
+        self.assertIn("panel_param.json", info)
         self.assertIn("not valid JSON", info)
 
     def test_non_object_json_is_reported(self):
-        write_config(os.path.join(self.design_path, "run.json"), {"unused": True})
-        with open(os.path.join(self.design_path, "run.json"), "w", encoding="utf-8") as f:
+        with open(os.path.join(self.design_path, "panel_param.json"), "w", encoding="utf-8") as f:
             f.write("[1, 2, 3]")
         ok, info = self.check()
         self.assertFalse(ok)
-        self.assertIn("run.json", info)
+        self.assertIn("panel_param.json", info)
         self.assertIn("not a JSON object", info)
 
 

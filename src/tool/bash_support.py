@@ -28,7 +28,7 @@ Revision:
 2026.6.29      Yu Huang      2.0      here-doc detection, eval chain substitution, pkg-mgr substitution checks, remove
                                       export/umask/ulimit/stty from safe, fix 3<>file/&>> redirect detection. 408 tests.
 2026.7.3       Yu Huang      2.1      Fix of special Unicode render for bash, bash out, edit, write tool
-2026.7.17      Yu Huang      2.2      Fix: qutoed conetent in bash command is completely replaced in _mask_quoted
+2026.7.17      Yu Huang      2.2      Fix: quoted content in bash command is completely replaced in _mask_quoted
 2026.8.4       Yu Huang      2.3      Fix TUI text preview of NBSP mismatched VS16/ZWJ emoji
 
 Details:

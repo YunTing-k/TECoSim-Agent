@@ -350,9 +350,18 @@ The agent integrates full TECoSim simulator workflow management:
 | `modify_design` | 修改设计：在同一设计下分配新修订，配置拷入 scratchpad 供编辑 / Modify a design: allocate a new revision under the same design and copy the configs into a scratchpad for editing |
 | `submit_design` | 提交修改修订：校验配置完备性后拷入正式目录并置为就绪 / Submit an editing revision: check config completeness, copy into the formal folder and mark it ready |
 | `query_design` | 查询设计列表与修订历史 / Query design list and revision history |
-| `launch_sim` | 启动仿真运行 / Launch a simulation run |
+| `launch_sim` | 启动仿真运行（需指定 `video_in_path` 与 `cuda_device`）/ Launch a simulation run (requires `video_in_path` and `cuda_device`) |
 | `query_run` | 查询仿真运行记录 / Query simulation run records |
-| `read_log` | 读取仿真 stdout/stderr 日志 / Read simulation stdout/stderr logs |
+| `read_log` | 读取仿真器完整日志或 stderr 日志 / Read the simulator log or stderr log |
+
+`read_log` 的 `log_type` 取值：`simulator`（仿真器完整日志，推荐）、`stderr`（FFmpeg/abort/异常信息）。
+`read_log` accepts `log_type`: `simulator` (complete simulator log, recommended) or `stderr` (FFmpeg/abort/exception messages).
+
+> `launch_sim` 通过 `--log-file <run>/simulator.log` 让仿真器直接写入 run 目录，需要仿真器版本支持该参数。
+> `launch_sim` passes `--log-file <run>/simulator.log` so the simulator writes directly into the run folder; the simulator must support this option.
+
+每次运行会在 `session/<uuid>/run<id>/` 下生成独立的运行工作区：`run.json`、设计配置快照、`data/`、`video/`、`simulator.log`、`stderr.log`。`video_out_path` 固定为 `run<id>/video/output.mp4`，`data_path` 固定为 `run<id>/data/`。`run.json` 不再属于 design：design 目录只保存模型/面板/仿真等配置，run.json 在每次启动时按 `video_in_path`、`cuda_device` 生成。
+Each run creates an isolated workspace under `session/<uuid>/run<id>/`: `run.json`, a design-config snapshot, `data/`, `video/`, `simulator.log`, and `stderr.log`. `video_out_path` is fixed to `run<id>/video/output.mp4`, and `data_path` is fixed to `run<id>/data/`. `run.json` is no longer part of a design: design folders only hold model/panel/simulation configs, while `run.json` is generated per launch from `video_in_path` and `cuda_device`.
 
 在 Agent 交互界面中，也可通过内建命令快速查询：
 Inside the agent interface, use built-in commands for quick queries:

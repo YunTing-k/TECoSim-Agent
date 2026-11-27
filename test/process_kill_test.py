@@ -24,7 +24,6 @@ sys.path.insert(0, os.path.join(os.getcwd(), "src"))
 import logging
 logging.basicConfig(level=logging.CRITICAL)
 
-import io
 import time
 import signal
 import tempfile
@@ -110,6 +109,10 @@ class TestGrandchildLeakBugReproduction(unittest.TestCase):
                 except OSError:
                     pass
                 child.wait()
+                # release the parent-side pipe read ends (the child was killed without communicate())
+                for pipe in (child.stdout, child.stderr):
+                    if pipe is not None:
+                        pipe.close()
 
 
 class TestKillTree(unittest.TestCase):
@@ -140,7 +143,7 @@ class TestKillTree(unittest.TestCase):
                     pass
 
     def test_kill_tree_bounded_and_returns_partial_output(self):
-        code = ("import time\nprint('START', flush=True)\ntime.sleep(30)\n")
+        code = "import time\nprint('START', flush=True)\ntime.sleep(30)\n"
         mp = spawn_managed_proc([sys.executable, "-u", "-c", code],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         time.sleep(0.5)  # let START be printed
@@ -188,6 +191,7 @@ class TestNormalPath(unittest.TestCase):
             time.sleep(0.3)
             self.assertIsNone(mp.proc.poll(), "finish() killed a still-running process!")
             if _is_windows():
+                # noinspection PyProtectedMember
                 self.assertIsNotNone(mp._job, "handle should be leaked, not closed")
         finally:
             mp.kill_tree(grace_s=1.0)
@@ -204,6 +208,7 @@ class TestPosixBranch(unittest.TestCase):
             _, kwargs = mock_popen.call_args
             self.assertTrue(kwargs["start_new_session"])
             self.assertEqual(mp.proc.pid, 12345)
+            # noinspection PyProtectedMember
             self.assertIsNone(mp._job)
 
     def test_kill_tree_posix_escalates_sigterm_to_sigkill(self):

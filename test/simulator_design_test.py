@@ -38,6 +38,11 @@ class TestDesignStatus(SimulatorTestBase):
         design_id = self.init_design()
         self.assertEqual(self.status_of(design_id, 1), DesignStatus.READY)
 
+    def test_init_design_excludes_run_json(self):
+        """run.json is run-level and must not be copied into the design folder"""
+        self.init_design()
+        self.assertFalse(os.path.exists(os.path.join(self.design_dir(1, 1), RUN_CONFIG_NAME)))
+
     def test_status_shown_in_info(self):
         self.init_design()
         design = self.design_man.get_design(1, 1)[1]
@@ -84,6 +89,7 @@ class TestForkDesign(SimulatorTestBase):
         self.fork_design(1, 1)
         source, target = self.design_dir(1, 1), self.design_dir(2, 1)
         self.assertEqual(sorted(os.listdir(target)), sorted(os.listdir(source)))
+        self.assertNotIn(RUN_CONFIG_NAME, os.listdir(target))
         for name in os.listdir(source):
             self.assertEqual(read_config(os.path.join(source, name)), read_config(os.path.join(target, name)))
 
@@ -138,6 +144,7 @@ class TestModifyDesign(SimulatorTestBase):
         scratchpad, source = self.scratchpad_dir(1, 2), self.design_dir(1, 1)
         self.assertTrue(os.path.isdir(scratchpad))
         self.assertEqual(sorted(os.listdir(scratchpad)), sorted(os.listdir(source)))
+        self.assertNotIn(RUN_CONFIG_NAME, os.listdir(scratchpad))
         self.assertFalse(os.path.exists(self.design_dir(1, 2)))
 
     def test_modify_returns_scratchpad_path_to_llm(self):
@@ -205,6 +212,7 @@ class TestSubmitDesign(SimulatorTestBase):
         self.assertTrue(ok, info)
         copied = sorted(os.listdir(self.design_dir(1, 2)))
         self.assertEqual(copied, sorted(DESIGN_CONFIG_SCHEMAS.keys()))
+        self.assertNotIn(RUN_CONFIG_NAME, copied)
         self.assertNotIn("stray.json", copied)
         self.assertNotIn("notes.txt", copied)
 

@@ -73,6 +73,14 @@ class ManagedProc:
         _kernel32().CloseHandle(self._job)
         self._job = None
 
+    def take_job(self) -> int | None:
+        """Detach and return the Windows Job handle (``None`` when already released).
+
+        Ownership transfers to the caller, which is responsible for closing the handle.
+        """
+        job, self._job = self._job, None
+        return job
+
     def kill_tree(self, grace_s: float = 1.0) -> tuple[bytes, bytes]:
         """Kill the whole process tree, then bounded-drain pipes.
 
@@ -176,12 +184,11 @@ def _spawn_posix(argv: list[str], env: dict | None, kw: dict) -> ManagedProc:
 
 
 def _kill_tree_windows(mp: ManagedProc, grace_s: float) -> tuple[bytes, bytes]:
-    # noinspection PyProtectedMember
     kernel32 = _kernel32()
-    if mp._job is not None:
-        kernel32.TerminateJobObject(mp._job, 1)  # kill the whole tree at once
-        kernel32.CloseHandle(mp._job)
-        mp._job = None
+    job = mp.take_job()
+    if job is not None:
+        kernel32.TerminateJobObject(job, 1)  # kill the whole tree at once
+        kernel32.CloseHandle(job)
     return drain_after_kill(mp.proc, grace_s)
 
 

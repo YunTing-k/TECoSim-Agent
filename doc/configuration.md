@@ -155,8 +155,8 @@ The `agent_configs.json` file defines the agent's core runtime behavior:
 | `WECHAT_BOT_PERMISSION` | WeChat Bot 的独立权限配置（覆盖主 Agent 默认权限），键名为工具的内部 TOOL_NAME_ 标识符或 Bash 风险标签 / WeChat Bot standalone permission config (overrides default agent permissions); keys are internal TOOL_NAME_ identifiers or Bash risk labels                                       |
 
 > **路径类参数说明 | Path Parameters**
-> - `SIMULATOR_PATH`：设置为空字符串 `""` 时可禁用全部仿真功能，Agent 的 `check_simulator` 工具会返回"不可用"。需指向 TECoSim.exe 所在目录（而非 exe 本身）
->   Set to `""` to disable all simulation features. Point to the directory containing TECoSim.exe (not the exe itself)
+> - `SIMULATOR_PATH`：设置为空字符串 `""` 时可禁用全部仿真功能，Agent 的 `check_simulator` 工具会返回"不可用"。需指向 TECoSim 所在目录（而非 exe 本身）
+>   Set to `""` to disable all simulation features. Point to the directory containing TECoSim (not the exe itself)
 > - `BASH_PATH`：默认 `"bash"`（即从系统 PATH 中查找）。Windows 用户通常需要设置为 Git Bash 的完整路径（如 `"C:\\Program Files\\Git\\bin\\bash.exe"`）。Agent 通过 `bash -c "command"` 执行，并使用 `evaluate_bash_risk()` 做命令风险分级
 >   Default is `"bash"` (lookup from system PATH). Windows users typically set the full path to Git Bash. The agent executes via `bash -c "command"` and classifies risk via `evaluate_bash_risk()`
 > - `RIPGREP_PATH`：默认 `"rg"`。如果 ripgrep 不在 PATH 中，需设置完整路径。用于 `grep_file` 工具的全文搜索

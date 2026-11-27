@@ -34,6 +34,8 @@ Revision:
 2026.8.4       Yu Huang      3.2      Support of tracking the amount of received WeChat messages & Add get_status method
 2026.8.24      Yu Huang      3.3      Support of image content read-in
 2026.9.27      Yu Huang      3.4      Add fork_design/modify_design/submit_design tool to permission map and permission dict
+2026.10.5      Yu Huang      3.5      Add timing for LLM API response & Replace last_response_time with persisted
+                                      llm_request_start/end_time measured by time.perf_counter()
 
 Details:
 ---------
@@ -202,6 +204,8 @@ class AgentContext:
         self.last_input_tokens: int = 0
         self.last_output_tokens: int = 0
         self.last_tokens: int = 0
+        self.llm_request_start_time: float = 0.0
+        self.llm_request_end_time: float = 0.0
         # params
         self.system_read_only_paths: list[Path] = []  # (don't dump)
         self.read_only_paths: list[Path] = []
@@ -279,6 +283,8 @@ class AgentContext:
             "last_input_tokens": self.last_input_tokens,
             "last_output_tokens": self.last_output_tokens,
             "last_tokens": self.last_tokens,
+            "llm_request_start_time": self.llm_request_start_time,
+            "llm_request_end_time": self.llm_request_end_time,
         }
 
 
@@ -442,6 +448,8 @@ class AgentContext:
             "last_input_tokens": self.last_input_tokens,
             "last_output_tokens": self.last_output_tokens,
             "last_tokens": self.last_tokens,
+            "llm_request_start_time": self.llm_request_start_time,
+            "llm_request_end_time": self.llm_request_end_time,
             "read_only_paths": [str(p) for p in self.read_only_paths]
                                if len(self.read_only_paths) > 0 else [],
             "task_tool_unuse": self.task_tool_unuse,
@@ -477,6 +485,8 @@ class AgentContext:
             self.last_input_tokens = in_dict["last_input_tokens"]
             self.last_output_tokens = in_dict["last_output_tokens"]
             self.last_tokens = in_dict["last_tokens"]
+            self.llm_request_start_time = in_dict["llm_request_start_time"]
+            self.llm_request_end_time = in_dict["llm_request_end_time"]
             self.read_only_paths = [Path(s) for s in in_dict["read_only_paths"]] \
                                    if len(in_dict["read_only_paths"]) > 0 else []
             self.task_tool_unuse = in_dict["task_tool_unuse"]

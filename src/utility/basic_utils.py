@@ -30,6 +30,7 @@ Revision:
 2026.8.15      Yu Huang      2.6      Add drain_after_kill: bounded pipe drain after kill (no infinite block)
 2026.8.27      Yu Huang      2.7      Modify the reasoning content style and add constants of strong & em style of Markdown rendering
 2026.8.31      Yu Huang      2.8      Add number format with unit of K/M/B(G)/T
+2026.10.5      Yu Huang      2.9      Fix: format_number/format_bin_number ignored the digit param for values below the unit threshold
 
 Details:
 ---------
@@ -436,7 +437,7 @@ def format_number(number: float | int, digit: int = 3) -> str:
     units = ["", "K", "M", "B", "T"]
     unit_index = 0
     if number < 1000:
-        return str(number)
+        return f"{number:.{digit}f}".rstrip('0').rstrip('.')
     while number >= 1000 and unit_index < len(units) - 1:
         number /= 1000
         unit_index += 1
@@ -449,7 +450,7 @@ def format_bin_number(bin_number: float | int, digit: int = 3) -> str:
     units = ["", "K", "M", "G", "T"]
     unit_index = 0
     if bin_number < 1024:
-        return str(bin_number)
+        return f"{bin_number:.{digit}f}".rstrip('0').rstrip('.')
     while bin_number >= 1024 and unit_index < len(units) - 1:
         bin_number /= 1024
         unit_index += 1

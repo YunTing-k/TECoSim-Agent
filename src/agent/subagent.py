@@ -29,6 +29,8 @@ Revision:
 2026.9.5       Yu Huang      2.6      Modify prompts of subagent to not use tools in the final round when handoff is text
 2026.9.27      Yu Huang      2.7      Add fork_design/modify_design/submit_design to tool display keys
 2026.9.27      Yu Huang      2.8      Exclude spawn_agent & wechat_send_file from full-tool subagents (worker)
+2026.10.5      Yu Huang      2.9      Add timing for LLM API response & Replace last_response_time with
+                                      llm_request_start/end_time & Track per-request tk/s in subagent progress
 
 Details:
 ---------
@@ -156,6 +158,8 @@ def clone_context(parent_ctx: AgentContext, agent_id: str, subagent_type: str) -
     ctx.last_input_tokens = 0
     ctx.last_output_tokens = 0
     ctx.last_tokens = 0
+    ctx.llm_request_start_time = 0.0
+    ctx.llm_request_end_time = 0.0
     ctx.system_read_only_paths = parent_ctx.system_read_only_paths
     ctx.read_only_paths = list(parent_ctx.read_only_paths)
     ctx.task_tool_unuse = 0
@@ -242,7 +246,7 @@ class SubAgent:
         self._parent_console = console
         self._dummy_progress = self._make_dummy_progress()
         """inner status"""
-        self.status = AgentStatus.PENDING
+        self.status: AgentStatus = AgentStatus.PENDING
         self.result: str | None = None
         self.error: str | None = None
         self._last_api_error: str | None = None
@@ -274,6 +278,11 @@ class SubAgent:
             self._parent_console.print(
                 f"[{MAJOR_COLOR2}]SubAgent[/{MAJOR_COLOR2}] {subagent_type} [bright_black]{agent_id}[/bright_black] initialized"
             )
+
+    @property
+    def status_label(self) -> str:
+        """Status as plain text (``str()`` pins the type: the IDE resolves ``Enum.value`` to its descriptor)."""
+        return str(self.status.value)
 
     def build_tools(self):
         allowed = SUPPORTED_TYPES.get(self.subagent_type, ())
@@ -459,7 +468,9 @@ class SubAgent:
         self._last_api_error = None
         for attempt in range(1, total_attempts + 1):
             try:
+                self.ctx.llm_request_start_time = time.perf_counter()
                 response = client.chat.completions.create(**params)
+                self.ctx.llm_request_end_time = time.perf_counter()
                 break
             except Exception as e:
                 self._last_api_error = str(e)
@@ -490,6 +501,8 @@ class SubAgent:
             self.stats["total_tokens"] += usage.total_tokens
             self.progress.input_tokens += usage.prompt_tokens
             self.progress.output_tokens += usage.completion_tokens
+            elapsed = self.ctx.llm_request_end_time - self.ctx.llm_request_start_time
+            self.progress.tk_per_s = usage.completion_tokens / elapsed if elapsed > 0.0 else 0.0
 
         return response
 

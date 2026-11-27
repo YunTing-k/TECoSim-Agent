@@ -98,7 +98,6 @@ if __name__ == '__main__':
     """create agent context"""
     ctx = AgentContext()
     ctx.args = arguments
-    ctx.console = console
     sys_log.debug("TECoSim Agent context created")
     console.print(f"TECoSim Agent [{MAJOR_COLOR2}]context[/{MAJOR_COLOR2}] created")
 

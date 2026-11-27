@@ -20,6 +20,10 @@ Revision:
 2026.9.27      Yu Huang      1.8      Add fork design support: DesignManager.fork_design & fork_design_impl
 2026.9.27      Yu Huang      1.9      Add modify design support: DesignManager.modify_design & scratchpad
 2026.9.27      Yu Huang      2.0      Add submit design support: completeness check & DesignManager.submit_design
+2026.10.18     Yu Huang      2.1      Launch simulator with --log-file (simulator.log), reserve run before launch, capture
+                                      only stderr, and add read_log type `simulator`
+2026.10.18     Yu Huang      2.2      Strip run.json from design semantics; launch_sim takes video_in_path/cuda_device and
+                                      generates a per-run config snapshot with data/video paths under run<id>/; drop global clean.bat
 
 Details:
 ---------
@@ -27,11 +31,15 @@ Core backend for TECoSim simulation toolchain. (1) DesignManager — thread-safe
 (init/fork/modify/submit/get/list/save/load). A revision is `editing` (not simulatable, edited in its scratchpad) or
 `ready`; `modify` allocates an `editing` revision and exposes `design<id>/<rev>.scratchpad` as the only writable folder
 inside the read-only session dir, and `submit` validates that scratchpad's configs and promotes them into the formal
-revision folder. (2) RunManager — thread-safe run registry with status tracking and JSON persistence. (3) Tool
-implementations (init_design, launch_sim, read_log) and helper formatting functions for user-facing info strings.
+revision folder. (2) RunManager — thread-safe run registry with status tracking and JSON persistence; `reserve_run` creates
+the run entry and `run<id>/` folder before launch, so the simulator can write `simulator.log` there and the run is visible
+while it is running. `run.json` is run-level: design folders/scratchpads exclude it, and `launch_sim` generates it under
+`run<id>/` together with fresh `data/` and `video/` output folders, so the global `clean.bat` is no longer needed.
+(3) Tool implementations (init_design, launch_sim, read_log) and helper formatting functions for user-facing info strings.
+`launch_sim` redirects simulator stdout to DEVNULL and passes `--log-file <run>/simulator.log`; stderr is still captured to
+`run<id>/stderr.log`. `read_log` supports `simulator` and `stderr`.
 """
 import os
-import re
 import shutil
 import uuid
 import json
@@ -41,37 +49,13 @@ import subprocess
 
 from enum import Enum
 from typing import Any, TypedDict
+from urllib.parse import urlparse
 from rich.console import Console
 from src.utility.basic_utils import read_line_with_limit, format_file_for_llm, drain_after_kill
-from src.tool.simulator_param import DESIGN_CONFIG_SCHEMAS, DESIGN_CONFIG_REQUIRED, COUPLE_TYPES_WITH_IRD
+from src.tool.simulator_param import DESIGN_CONFIG_SCHEMAS, DESIGN_CONFIG_REQUIRED, COUPLE_TYPES_WITH_IRD, RunConfig
 from src.constants import *
 
 sys_log = logging.getLogger('logger')
-
-
-def clean_stdout_log(content: str) -> list[str]:
-    """remove the redundancy in the input stdout log str"""
-    pattern = re.compile(r'\[(debug|info|warning|error)]', re.IGNORECASE)
-    lines = content.splitlines()
-    cleaned_lines = []
-    for line in lines:
-        if not line.strip():
-            continue
-        if "print_start_banner" in line:
-            continue
-        if "print_end_banner" in line:
-            continue
-        if "print_error_banner" in line:
-            continue
-        if "print_abort_banner" in line:
-            continue
-        match = pattern.search(line)
-        if match:
-            start = match.start()
-            line = line[start:]
-        cleaned_lines.append(line)
-    # return "\n".join(cleaned_lines)
-    return cleaned_lines
 
 
 def clean_stderr_log(content: str) -> list[str]:
@@ -93,6 +77,30 @@ def clean_stderr_log(content: str) -> list[str]:
             continue
         cleaned_lines.append(line)
     # return "\n".join(cleaned_lines)
+    return cleaned_lines
+
+
+def clean_simulator_log(content: str) -> list[str]:
+    """remove empty and banner lines from the simulator's own file-sink log
+
+    The simulator log file has the form `[time] [proc] [thd] [src] [level] msg`, so unlike stdout it has no ANSI
+    color prefix to strip. Keep the full line (thread/source context is useful for diagnosis); only drop blank lines
+    and the decorative banner lines.
+    """
+    lines = content.splitlines()
+    cleaned_lines = []
+    for line in lines:
+        if not line.strip():
+            continue
+        if "print_start_banner" in line:
+            continue
+        if "print_end_banner" in line:
+            continue
+        if "print_error_banner" in line:
+            continue
+        if "print_abort_banner" in line:
+            continue
+        cleaned_lines.append(line)
     return cleaned_lines
 
 
@@ -499,6 +507,7 @@ def designs_to_info(designs: list[Design]) -> str:
 class RunStatus(str, Enum):
     """Simulation run status enum"""
     PENDING = RUN_PENDING_LABEL
+    RUNNING = RUN_RUNNING_LABEL
     CANCELLED = RUN_CANCELLED_LABEL
     TIMEOUT = RUN_TIMEOUT_LABEL
     RUNTIME_ERROR = RUN_RUNTIME_ERROR_LABEL
@@ -555,6 +564,41 @@ class RunManager:
                 return True, run["run_id"], f"Run with id {run["run_id"]} inserted"
             except Exception as e:
                 return False, -1, f"Run insert failed with error: {e}"
+
+    def reserve_run(self, run_insert: RunInsert) -> tuple[bool, int, str]:
+        """reserve a run id and insert its registry entry before the simulator starts
+
+        This makes the run visible (with its reserved `run<id>/` folder) while it is still running. The caller is
+        responsible for creating the folder and updating the status via `update_run_status` once the run finishes.
+        """
+        with self._lock:
+            try:
+                run = Run(
+                    run_id=self._next_id,
+                    design_id=run_insert["design_id"],
+                    design_rev=run_insert["design_rev"],
+                    subject=run_insert["subject"],
+                    description=run_insert["description"],
+                    status=run_insert["status"],
+                )
+                self._runs[self._next_id] = run
+                self._next_id += 1
+                return True, run["run_id"], f"Run with id {run['run_id']} reserved"
+            except Exception as e:
+                return False, -1, f"Run reserve failed with error: {e}"
+
+
+    def update_run_status(self, run_id: int, status: RunStatus) -> tuple[bool, str]:
+        """update the status of a reserved/inserted run"""
+        with self._lock:
+            try:
+                if run_id not in self._runs:
+                    return False, f"Run with id {run_id} not found"
+                self._runs[run_id]["status"] = status
+                return True, SUCCESS_LABEL
+            except Exception as e:
+                return False, f"Update run status failed with error: {e}"
+
 
     def get_num(self):
         """get the number of runs"""
@@ -661,6 +705,16 @@ def runs_to_info(runs: list[Run]) -> str:
     return info
 
 
+def copy_design_configs(src_path: str, dst_path: str):
+    """copy a design revision's config files into a destination folder, excluding run.json
+
+    run.json is run-level: it is generated by `launch_sim` for each run, so design folders and scratchpads must not
+    contain it. Old designs may still have a leftover run.json; it is ignored here.
+    """
+    shutil.copytree(src=src_path, dst=dst_path, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(RUN_CONFIG_NAME))
+
+
 def init_design_impl(arguments: dict[str, Any], design_man: DesignManager, console: Console) -> tuple[bool, str, str]:
     """initialize design implementation"""
     func_name = TOOL_NAME_INIT_DESIGN
@@ -678,7 +732,7 @@ def init_design_impl(arguments: dict[str, Any], design_man: DesignManager, conso
         path = str(AGENT_PATH / SESSION_PATH / design_man.session_uuid / f"{SIM_DESIGN_NAME}{design_id}" / f"{1}")
         os.makedirs(path, exist_ok=True)
         source_path = design_man.simulator_path + "/config"
-        shutil.copytree(src=source_path, dst=path, dirs_exist_ok=True)
+        copy_design_configs(source_path, path)
         sys_log.debug(f"{func_name} {SUCCESS_LABEL}: Design with id: {design_id} (rev 1) initialized")
         console.print(f"{func_name} {SUCCESS_LABEL}: Design with id: {design_id} (rev 1) initialized", style="bright_black")
         return True, SUCCESS_LABEL, f"Design with id: {design_id} (rev 1) initialized"
@@ -739,7 +793,7 @@ def fork_design_impl(arguments: dict[str, Any], design_man: DesignManager, conso
             return False, FAIL_LABEL, f"Fork design failed with error: {fork_info}"
         """copy the source design's configs to the forked design"""
         path = str(AGENT_PATH / SESSION_PATH / design_man.session_uuid / f"{SIM_DESIGN_NAME}{new_design_id}" / f"{1}")
-        shutil.copytree(src=source_path, dst=path, dirs_exist_ok=True)
+        copy_design_configs(source_path, path)
         sys_log.debug(f"{func_name} {SUCCESS_LABEL}: Design with id: {new_design_id} (rev 1) forked from design "
                       f"{design_id} (rev {design_rev})")
         console.print(f"{func_name} {SUCCESS_LABEL}: Design with id: {new_design_id} (rev 1) forked from design "
@@ -804,7 +858,7 @@ def modify_design_impl(arguments: dict[str, Any], design_man: DesignManager, con
         """copy the source design's configs to the scratchpad of the new revision"""
         scratchpad_path = str(AGENT_PATH / SESSION_PATH / design_man.session_uuid / f"{SIM_DESIGN_NAME}{design_id}"
                               / f"{new_design_rev}{SIM_SCRATCHPAD_SUFFIX}")
-        shutil.copytree(src=source_path, dst=scratchpad_path, dirs_exist_ok=True)
+        copy_design_configs(source_path, scratchpad_path)
         sys_log.debug(f"{func_name} {SUCCESS_LABEL}: Design (id: {design_id}, rev: {new_design_rev}) allocated with "
                       f"scratchpad: {scratchpad_path}")
         console.print(f"{func_name} {SUCCESS_LABEL}: Design (id: {design_id}, rev: {new_design_rev}) allocated, "
@@ -952,26 +1006,110 @@ def submit_design_impl(arguments: dict[str, Any], design_man: DesignManager, con
         return False, FAIL_LABEL, e.__str__()
 
 
-def save_simulator_logs(run_path: str, stdout: bytes, stderr: bytes):
-    """save stdout and stderr logs of simulator"""
-    stdout_str = stdout.decode('utf-8', errors='replace')
-    with open(run_path + "/stdout.log", "w", encoding="utf-8", newline='') as f:
-        if stdout_str is not None and stdout_str.strip():
-            f.write(stdout_str)
-        else:
-            f.write("(stdout is empty)")
-    stderr_str = stderr.decode('utf-8', errors='replace')
+def normalize_video_in_path(video_in_path: Any) -> tuple[bool, str, str]:
+    """validate/normalize the run's video input path
+
+    Streaming URLs (any scheme with a netloc, e.g. http/https/rtsp) are kept as-is. Local paths are expanded to an
+    absolute path and must exist as a regular file, so a typo fails before a run is reserved.
+    """
+    if not isinstance(video_in_path, str) or not video_in_path.strip():
+        return False, "", "`video_in_path` is required and must be a non-empty string"
+    value = video_in_path.strip()
+    parsed = urlparse(value)
+    if parsed.scheme and parsed.netloc:
+        return True, value, ""
+    path = os.path.abspath(os.path.expanduser(value)).replace("\\", "/")
+    if not os.path.isfile(path):
+        return False, "", f"`video_in_path` does not exist or is not a file: {path}"
+    return True, path, ""
+
+
+def validate_cuda_device(cuda_device: Any) -> tuple[bool, int, str]:
+    """validate the run's CUDA device index"""
+    if isinstance(cuda_device, bool) or not isinstance(cuda_device, int):
+        return False, -1, "`cuda_device` is required and must be a non-negative integer"
+    if cuda_device < 0:
+        return False, -1, "`cuda_device` must be >= 0"
+    return True, cuda_device, ""
+
+
+def prepare_run_config(run_path: str, design_path: str, video_in_path: str, cuda_device: int) -> tuple[bool, str, str]:
+    """create the per-run config snapshot and generated run.json
+
+    The run folder itself is the config folder passed to the simulator: design config files are copied into it
+    (excluding run.json) and run.json is generated with run-level output paths:
+
+        run<id>/run.json          # generated run-level config
+        run<id>/model_param.json  # copied from design
+        run<id>/panel_param.json
+        run<id>/simulation_param.json
+        run<id>/data/             # simulator data_path
+        run<id>/video/output.mp4  # simulator video_out_path
+    """
+    try:
+        data_path = os.path.join(run_path, SIM_RUN_DATA_DIR_NAME)
+        video_dir = os.path.join(run_path, SIM_RUN_VIDEO_DIR_NAME)
+        os.makedirs(data_path, exist_ok=True)
+        os.makedirs(video_dir, exist_ok=True)
+        copy_design_configs(design_path, run_path)
+        video_out_path = os.path.join(video_dir, SIM_RUN_VIDEO_FILE_NAME).replace("\\", "/")
+        data_path_str = data_path.replace("\\", "/")
+        if not data_path_str.endswith("/"):
+            data_path_str += "/"
+        run_cfg = RunConfig(
+            video_in_path=video_in_path,
+            video_out_path=video_out_path,
+            data_path=data_path_str,
+            cuda_device=cuda_device,
+        )
+        with open(os.path.join(run_path, RUN_CONFIG_NAME), "w", encoding=SIM_DESIGN_ENCODING_DEFAULT) as f:
+            json.dump(run_cfg, f, indent=2, ensure_ascii=False)
+        configs = run_path if run_path.endswith("/") else run_path + "/"
+        return True, configs, ""
+    except Exception as e:
+        return False, "", f"Prepare run config failed with error: {e}"
+
+
+def save_simulator_stderr(run_path: str, stderr: bytes | None):
+    """save the simulator stderr log
+
+    stdout is no longer captured: the simulator writes its complete log to `<run_path>/simulator.log` via the
+    `--log-file` argument. stderr is kept because FFmpeg/abort/uncaught-exception messages may only appear there.
+    """
+    stderr_bytes = stderr or b""
+    stderr_str = stderr_bytes.decode('utf-8', errors='replace')
     with open(run_path + "/stderr.log", "w", encoding="utf-8", newline='') as f:
-        if stderr_str is not None and stderr_str.strip():
+        if stderr_str.strip():
             f.write(stderr_str)
         else:
             f.write("(stderr is empty)")
+
+
+def terminate_simulator(proc: subprocess.Popen) -> bytes | None:
+    """terminate the simulator and return whatever stderr was collected
+
+    stdout is redirected to DEVNULL, so `communicate()` returns `None` for it; only stderr is relevant here.
+    """
+    try:
+        proc.terminate()
+    except Exception as e:
+        sys_log.warning(f"Terminate simulator failed with error: {e}")
+        # the process may have exited between communicate() and terminate()
+        pass
+    try:
+        _, stderr = proc.communicate(timeout=1)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        _, stderr = drain_after_kill(proc)
+    return stderr
 
 
 def launch_sim_impl(arguments: dict[str, Any], design_man: DesignManager, run_man: RunManager, console: Console)\
         -> tuple[bool, str, str]:
     """launch simulator implementation"""
     func_name = TOOL_NAME_LAUNCH_SIM
+    run_id: int = -1
+    run_path: str = ""
     try:
         design_id = arguments["design_id"]
         design_rev = arguments["design_rev"]
@@ -1007,63 +1145,90 @@ def launch_sim_impl(arguments: dict[str, Any], design_man: DesignManager, run_ma
                           f"Launch failed", style="bold red")
             return False, FAIL_LABEL, (f"Design (id: {design_id}, rev: {design_rev})'s path doesn't exist. `{SIM_RUN_NAME}` "
                                        f"is not created. Launch failed")
-        """clean up"""
-        clean_up_re = subprocess.run([run_man.simulator_path + "/clean.bat", "1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     stdin=subprocess.DEVNULL)
-        if clean_up_re.returncode != 0 or clean_up_re.stdout is None:
-            sys_log.error(f"{func_name} {FAIL_LABEL}: "
-                          f"Clean up script exits with error. `{SIM_RUN_NAME}` is not created. Launch failed")
-            console.print(f"{func_name} {FAIL_LABEL}: "
-                          f"Clean up script exits with error. `{SIM_RUN_NAME}` is not created. Launch failed",
+        """validate run-level parameters"""
+        if_success, video_in_path, video_info = normalize_video_in_path(arguments.get("video_in_path"))
+        if not if_success:
+            sys_log.error(f"{func_name} {FAIL_LABEL}: {video_info}. `{SIM_RUN_NAME}` is not created. Launch failed")
+            console.print(f"{func_name} {FAIL_LABEL}: {video_info}. `{SIM_RUN_NAME}` is not created. Launch failed",
                           style="bold red")
-            return False, FAIL_LABEL, f"Clean up script exits with error. `{SIM_RUN_NAME}` is not created. Launch failed"
-        sys_log.debug(f"{func_name}: clean up done")
-        console.print(f"{func_name}: clean up done", style="bright_black")
-        """create run"""
+            return False, FAIL_LABEL, f"{video_info}. `{SIM_RUN_NAME}` is not created. Launch failed"
+        if_success, cuda_device, cuda_info = validate_cuda_device(arguments.get("cuda_device"))
+        if not if_success:
+            sys_log.error(f"{func_name} {FAIL_LABEL}: {cuda_info}. `{SIM_RUN_NAME}` is not created. Launch failed")
+            console.print(f"{func_name} {FAIL_LABEL}: {cuda_info}. `{SIM_RUN_NAME}` is not created. Launch failed",
+                          style="bold red")
+            return False, FAIL_LABEL, f"{cuda_info}. `{SIM_RUN_NAME}` is not created. Launch failed"
+        """reserve run before launch so its log folder exists and the run is visible while running"""
         run = RunInsert(
             design_id=design_id,
             design_rev=design_rev,
             subject=arguments["subject"],
             description=arguments["description"],
-            status = RunStatus.PENDING
+            status=RunStatus.PENDING
         )
-        sys_log.debug(f"{func_name}: {SIM_RUN_NAME} object created")
-        console.print(f"{func_name}: {SIM_RUN_NAME} object created", style="bright_black")
+        if_success, run_id, reserve_info = run_man.reserve_run(run)
+        if not if_success:
+            sys_log.error(f"{func_name} {FAIL_LABEL}: "
+                          f"Simulation run with design (id: {design_id}, rev: {design_rev}) could not be reserved. "
+                          f"Launch failed. Manage run failed with error: {reserve_info}")
+            console.print(f"{func_name} {FAIL_LABEL}: "
+                          f"Simulation run with design (id: {design_id}, rev: {design_rev}) could not be reserved. "
+                          f"Launch failed. Manage run failed with error: {reserve_info}", style="bold red")
+            return False, FAIL_LABEL, (f"Simulation run with design (id: {design_id}, rev: {design_rev}) could not be "
+                                       f"reserved. Launch failed. Manage run failed with error: {reserve_info}")
+        run_path = str(AGENT_PATH / SESSION_PATH / run_man.session_uuid / f"{SIM_RUN_NAME}{run_id}")
+        os.makedirs(run_path, exist_ok=True)
+        simulator_log_path = os.path.join(run_path, "simulator.log")
+        if_success, configs, config_info = prepare_run_config(run_path, design_path, video_in_path, cuda_device)
+        if not if_success:
+            run_man.update_run_status(run_id, RunStatus.RUNTIME_ERROR)
+            sys_log.error(f"{func_name} {FAIL_LABEL}: "
+                          f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) could not "
+                          f"prepare its run config. Launch failed. Detail: {config_info}")
+            console.print(f"{func_name} {FAIL_LABEL}: "
+                          f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) could not "
+                          f"prepare its run config. Launch failed. Detail: {config_info}", style="bold red")
+            return False, FAIL_LABEL, (f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) "
+                                       f"could not prepare its run config. Launch failed. Detail: {config_info}")
+        if_success, update_info = run_man.update_run_status(run_id, RunStatus.RUNNING)
+        if not if_success:
+            run_man.update_run_status(run_id, RunStatus.RUNTIME_ERROR)
+            sys_log.error(f"{func_name} {FAIL_LABEL}: "
+                          f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) could not "
+                          f"enter RUNNING state. Launch failed. Manage run failed with error: {update_info}")
+            console.print(f"{func_name} {FAIL_LABEL}: "
+                          f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) could not "
+                          f"enter RUNNING state. Launch failed. Manage run failed with error: {update_info}",
+                          style="bold red")
+            return False, FAIL_LABEL, (f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: "
+                                       f"{design_rev}) could not enter RUNNING state. Launch failed. Manage run failed "
+                                       f"with error: {update_info}")
+        sys_log.debug(f"{func_name}: {SIM_RUN_NAME} {run_id} reserved, simulator log: {simulator_log_path}")
+        console.print(f"{func_name}: {SIM_RUN_NAME} {run_id} reserved, simulator log: {simulator_log_path}",
+                      style="bright_black")
         """launch simulation"""
         sys_log.debug(f"{func_name}: simulation with design (id: {design_id}, rev: {design_rev}) start")
         console.print(f"{func_name}: simulation with design (id: {design_id}, rev: {design_rev}) start", style="bright_black")
-        if design_path.endswith("/"):
-            configs = design_path
-        else:
-            configs = design_path + "/"
-        proc = subprocess.Popen([run_man.simulator_path + '/TECoSim.exe', configs], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                stdin=subprocess.DEVNULL)
+        proc = subprocess.Popen([run_man.simulator_path + '/TECoSim', configs, "--log-file", simulator_log_path],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
         try:
-            stdout, stderr = proc.communicate(timeout=run_man.time_out if run_man.time_out > 0 else SIMULATOR_TIMEOUT_DEFAULT_S)
-            sim_re = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+            _, stderr = proc.communicate(timeout=run_man.time_out if run_man.time_out > 0 else SIMULATOR_TIMEOUT_DEFAULT_S)
+            sim_re = subprocess.CompletedProcess(proc.args, proc.returncode, None, stderr)
         # user cancel simulation
-        # only dump the log (if insert run succeed)
+        # only dump the log (if run reserved)
         except KeyboardInterrupt:
-            proc.terminate()
-            try:
-                stdout, stderr = proc.communicate(timeout=1)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                stdout, stderr = drain_after_kill(proc)
-            run["status"] = RunStatus.CANCELLED
-            if_success, run_id, insert_info = run_man.insert_run(run)
+            stderr = terminate_simulator(proc)
+            if_success, update_info = run_man.update_run_status(run_id, RunStatus.CANCELLED)
             if not if_success:
                 sys_log.error(f"{func_name} {CANCELLED_LABEL}: "
                               f"Simulation run with design (id: {design_id}, rev: {design_rev}) is cancelled "
-                              f"by user. Simulator interrupted. Manage run failed with error: {insert_info}")
+                              f"by user. Simulator interrupted. Manage run failed with error: {update_info}")
                 console.print(f"{func_name} {CANCELLED_LABEL}: "
                               f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) is cancelled "
-                              f"by user. Simulator interrupted. Manage run failed with error: {insert_info}", style="bold red")
+                              f"by user. Simulator interrupted. Manage run failed with error: {update_info}", style="bold red")
                 return False, CANCELLED_LABEL, (f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) "
-                                                f"is cancelled by user. Simulator interrupted. Manage run failed with error: {insert_info}")
-            run_path = str(AGENT_PATH / SESSION_PATH / run_man.session_uuid / f"{SIM_RUN_NAME}{run_id}")
-            os.makedirs(run_path, exist_ok=True)
-            save_simulator_logs(run_path, stdout, stderr)
+                                                f"is cancelled by user. Simulator interrupted. Manage run failed with error: {update_info}")
+            save_simulator_stderr(run_path, stderr)
             sys_log.error(f"{func_name} {CANCELLED_LABEL}: "
                           f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) is cancelled "
                           f"by user. Simulator interrupted")
@@ -1073,29 +1238,21 @@ def launch_sim_impl(arguments: dict[str, Any], design_man: DesignManager, run_ma
             return False, CANCELLED_LABEL, (f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) "
                                             f"is cancelled by user. Simulator interrupted")
         # simulation time out
-        # 1) dump the log (if insert run succeed)
-        # 2) TODO: manage other raw data (if insert run succeed)
+        # 1) dump the log (if run reserved)
+        # 2) TODO: manage other raw data (if run reserved)
         except subprocess.TimeoutExpired:
-            proc.terminate()
-            try:
-                stdout, stderr = proc.communicate(timeout=1)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                stdout, stderr = drain_after_kill(proc)
-            run["status"] = RunStatus.TIMEOUT
-            if_success, run_id, insert_info = run_man.insert_run(run)
+            stderr = terminate_simulator(proc)
+            if_success, update_info = run_man.update_run_status(run_id, RunStatus.TIMEOUT)
             if not if_success:
                 sys_log.error(f"{func_name} {TIMEOUT_LABEL}: "
                               f"Simulation run with design (id: {design_id}, rev: {design_rev}) is timeout > {run_man.time_out} s. "
-                              f"Simulator interrupted. Manage run failed with error: {insert_info}")
+                              f"Simulator interrupted. Manage run failed with error: {update_info}")
                 console.print(f"{func_name} {TIMEOUT_LABEL}: "
                               f"Simulation run with design (id: {design_id}, rev: {design_rev}) is timeout > {run_man.time_out} s. "
-                              f"Simulator interrupted. Manage run failed with error: {insert_info}", style="bold red")
+                              f"Simulator interrupted. Manage run failed with error: {update_info}", style="bold red")
                 return False, TIMEOUT_LABEL, (f"Simulation run with design (id: {design_id}, rev: {design_rev}) is timeout > "
-                                              f"{run_man.time_out} s. Simulator interrupted. Manage run failed with error: {insert_info}")
-            run_path = str(AGENT_PATH / SESSION_PATH / run_man.session_uuid / f"{SIM_RUN_NAME}{run_id}")
-            os.makedirs(run_path, exist_ok=True)
-            save_simulator_logs(run_path, stdout, stderr)
+                                              f"{run_man.time_out} s. Simulator interrupted. Manage run failed with error: {update_info}")
+            save_simulator_stderr(run_path, stderr)
             sys_log.error(f"{func_name} {TIMEOUT_LABEL}: "
                           f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) is timeout > "
                           f"{run_man.time_out} s. Simulator interrupted")
@@ -1105,30 +1262,22 @@ def launch_sim_impl(arguments: dict[str, Any], design_man: DesignManager, run_ma
             return False, TIMEOUT_LABEL, (f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) "
                                           f"is timeout > {run_man.time_out} s. Simulator interrupted")
         # python wrapper runtime error
-        # 1) dump the log (if insert run succeed)
-        # 2) TODO: manage other raw data (if insert run succeed)
+        # 1) dump the log (if run reserved)
+        # 2) TODO: manage other raw data (if run reserved)
         except Exception as e:
-            proc.terminate()
-            try:
-                stdout, stderr = proc.communicate(timeout=1)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                stdout, stderr = drain_after_kill(proc)
-            run["status"] = RunStatus.RUNTIME_ERROR
-            if_success, run_id, insert_info = run_man.insert_run(run)
+            stderr = terminate_simulator(proc)
+            if_success, update_info = run_man.update_run_status(run_id, RunStatus.RUNTIME_ERROR)
             if not if_success:
                 sys_log.error(f"{func_name} {FAIL_LABEL}: "
                               f"Simulation run with design (id: {design_id}, rev: {design_rev}) failed with python wrapper "
-                              f"runtime error {e}. Simulator interrupted. Manage run failed with error: {insert_info}")
+                              f"runtime error {e}. Simulator interrupted. Manage run failed with error: {update_info}")
                 console.print(f"{func_name} {FAIL_LABEL}: "
                               f"Simulation run with design (id: {design_id}, rev: {design_rev}) failed with python wrapper "
-                              f"runtime error {e}. Simulator interrupted. Manage run failed with error: {insert_info}", style="bold red")
+                              f"runtime error {e}. Simulator interrupted. Manage run failed with error: {update_info}", style="bold red")
                 return False, FAIL_LABEL, (f"Simulation run with design (id: {design_id}, rev: {design_rev}) failed with "
                                            f"python wrapper runtime error {e}. Simulator interrupted. Manage run failed "
-                                           f"with error: {insert_info}")
-            run_path = str(AGENT_PATH / SESSION_PATH / run_man.session_uuid / f"{SIM_RUN_NAME}{run_id}")
-            os.makedirs(run_path, exist_ok=True)
-            save_simulator_logs(run_path, stdout, stderr)
+                                           f"with error: {update_info}")
+            save_simulator_stderr(run_path, stderr)
             sys_log.error(f"{func_name} {FAIL_LABEL}: "
                           f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) failed with "
                           f"python wrapper runtime error {e}. Simulator interrupted")
@@ -1141,23 +1290,20 @@ def launch_sim_impl(arguments: dict[str, Any], design_man: DesignManager, run_ma
         sys_log.debug(f"{func_name}: Simulation run with design (id: {design_id}, rev: {design_rev}) end")
         console.print(f"{func_name}: Simulation run with design (id: {design_id}, rev: {design_rev}) end", style="bright_black")
         # simulator runtime error
-        # 1) dump the log (if insert run succeed)
-        # 2) TODO: manage other raw data (if insert run succeed)
+        # 1) dump the log (if run reserved)
+        # 2) TODO: manage other raw data (if run reserved)
         if sim_re.returncode != 0:
-            run["status"] = RunStatus.RUNTIME_ERROR
-            if_success, run_id, insert_info = run_man.insert_run(run)
+            if_success, update_info = run_man.update_run_status(run_id, RunStatus.RUNTIME_ERROR)
             if not if_success:
                 sys_log.error(f"{func_name} {FAIL_LABEL}: "
                               f"Simulation run with design (id: {design_id}, rev: {design_rev}) failed with simulator "
-                              f"runtime error. Simulator interrupted. Manage run failed with error: {insert_info}")
+                              f"runtime error. Simulator interrupted. Manage run failed with error: {update_info}")
                 console.print(f"{func_name} {FAIL_LABEL}: "
                               f"Simulation run with design (id: {design_id}, rev: {design_rev}) failed with simulator "
-                              f"runtime error. Simulator interrupted. Manage run failed with error: {insert_info}", style="bold red")
+                              f"runtime error. Simulator interrupted. Manage run failed with error: {update_info}", style="bold red")
                 return False, FAIL_LABEL, (f"Simulation run with design (id: {design_id}, rev: {design_rev}) failed with "
-                                           f"simulator runtime error. Simulator interrupted. Manage run failed with error: {insert_info}")
-            run_path = str(AGENT_PATH / SESSION_PATH / run_man.session_uuid / f"{SIM_RUN_NAME}{run_id}")
-            os.makedirs(run_path, exist_ok=True)
-            save_simulator_logs(run_path, stdout, stderr)
+                                           f"simulator runtime error. Simulator interrupted. Manage run failed with error: {update_info}")
+            save_simulator_stderr(run_path, stderr)
             sys_log.error(f"{func_name} {FAIL_LABEL}: "
                           f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) failed with "
                           f"simulator runtime error. Simulator interrupted")
@@ -1167,22 +1313,19 @@ def launch_sim_impl(arguments: dict[str, Any], design_man: DesignManager, run_ma
             return False, FAIL_LABEL, (f"Simulation run (id: {run_id}) with design (id: {design_id}, rev: {design_rev}) "
                                        f"failed with simulator runtime error. Simulator interrupted")
         # no error
-        # 1) dump the log (if insert run succeed)
-        # 2) TODO: manage other raw data (if insert run succeed)
-        run["status"] = RunStatus.DONE
-        if_success, run_id, insert_info = run_man.insert_run(run)
+        # 1) dump the log (if run reserved)
+        # 2) TODO: manage other raw data (if run reserved)
+        if_success, update_info = run_man.update_run_status(run_id, RunStatus.DONE)
         if not if_success:
             sys_log.error(f"{func_name} {FAIL_LABEL}: "
                           f"Simulation run with design (id: {design_id}, rev: {design_rev}) exits without error. Manage "
-                          f"run failed with error: {insert_info}")
+                          f"run failed with error: {update_info}")
             console.print(f"{func_name} {FAIL_LABEL}: "
                           f"Simulation run with design (id: {design_id}, rev: {design_rev}) exits without error. Manage "
-                          f"run failed with error: {insert_info}", style="bold red")
+                          f"run failed with error: {update_info}", style="bold red")
             return False, FAIL_LABEL, (f"Simulation run with design (id: {design_id}, rev: {design_rev}) exits without error. "
-                                       f"Manage run failed with error: {insert_info}")
-        run_path = str(AGENT_PATH / SESSION_PATH / run_man.session_uuid / f"{SIM_RUN_NAME}{run_id}")
-        os.makedirs(run_path, exist_ok=True)
-        save_simulator_logs(run_path, stdout, stderr)
+                                       f"Manage run failed with error: {update_info}")
+        save_simulator_stderr(run_path, stderr)
         sys_log.debug(f"{func_name} {SUCCESS_LABEL}: "
                       f"Simulation run with design (id: {design_id}, rev: {design_rev}) exits without error")
         console.print(f"{func_name} {SUCCESS_LABEL}: "
@@ -1190,6 +1333,16 @@ def launch_sim_impl(arguments: dict[str, Any], design_man: DesignManager, run_ma
         return True, SUCCESS_LABEL, f"Simulation run with design (id: {design_id}, rev: {design_rev}) exits without error"
 
     except Exception as e:
+        if run_id > 0:
+            if_success, run, _ = run_man.get_run(run_id)
+            if if_success and run is not None and run["status"] in (RunStatus.PENDING, RunStatus.RUNNING):
+                run_man.update_run_status(run_id, RunStatus.RUNTIME_ERROR)
+                if run_path:
+                    try:
+                        save_simulator_stderr(run_path, b"")
+                    except Exception as save_error:
+                        sys_log.error(f"{func_name} {FAIL_LABEL}: Failed to save stderr log of run {run_id} with "
+                                      f"error: {save_error}")
         sys_log.error(f"{func_name} {FAIL_LABEL}: Launch simulator failed with error: {e}")
         console.print(f"{func_name} {FAIL_LABEL}: Launch simulator failed with error: {e}", style="bold red")
         return False, FAIL_LABEL, e.__str__()
@@ -1202,18 +1355,38 @@ def read_log_impl(arguments: dict[str, Any], run_man: RunManager, file_mb_limit:
     try:
         """check the run"""
         run_id = arguments["run_id"]
-        if not (1 <= run_id <= run_man.get_num()):
-            sys_log.error(f"{func_name} {FAIL_LABEL}: Run with id: {run_id} doesn't exist")
-            console.print(f"{func_name} {FAIL_LABEL}: Run with id: {run_id} doesn't exist", style="bold red")
+        if_success, run, get_info = run_man.get_run(run_id)
+        if not if_success or run is None:
+            sys_log.error(f"{func_name} {FAIL_LABEL}: Run with id: {run_id} doesn't exist, detail: {get_info}")
+            console.print(f"{func_name} {FAIL_LABEL}: Run with id: {run_id} doesn't exist, detail: {get_info}",
+                          style="bold red")
             return False, FAIL_LABEL, f"Run with id: {run_id} doesn't exist", -1, "(None)"
         run_path = str(AGENT_PATH / SESSION_PATH / run_man.session_uuid / f"{SIM_RUN_NAME}{run_id}")
         if not os.path.exists(run_path):
             sys_log.error(f"{func_name} {FAIL_LABEL}: Run with id: {run_id} exists, but its path doesn't exist")
             console.print(f"{func_name} {FAIL_LABEL}: Run with id: {run_id} exists, but its path doesn't exist", style="bold red")
             return False, FAIL_LABEL, f"Run with id: {run_id} exists, but its path doesn't exist", -1, "(None)"
-        """check the file size"""
+        """resolve and validate the log type before touching the filesystem"""
         log_type = str(arguments["log_type"]).lower()
-        log_path = run_path + "/" + log_type + ".log"
+        log_files = {
+            "simulator": "simulator.log",
+            "stderr": "stderr.log",
+        }
+        if log_type not in log_files:
+            sys_log.error(f"{func_name} {FAIL_LABEL}: Invalid log type: {log_type}")
+            console.print(f"{func_name} {FAIL_LABEL}: Invalid log type: {log_type}", style="bold red")
+            return False, FAIL_LABEL, f"Invalid log type: {log_type}", -1, "(None)"
+        log_path = os.path.join(run_path, log_files[log_type])
+        if not os.path.isfile(log_path):
+            if log_type == "simulator":
+                detail = (f"Simulator log for run {run_id} is not available. The simulator may have failed to create "
+                          f"the extra log file; check the run status and stderr log")
+            else:
+                detail = f"Log with type: {log_type} for run {run_id} is not available"
+            sys_log.error(f"{func_name} {FAIL_LABEL}: {detail}")
+            console.print(f"{func_name} {FAIL_LABEL}: {detail}", style="bold red")
+            return False, FAIL_LABEL, detail, -1, "(None)"
+        """check the file size"""
         file_size = os.path.getsize(log_path)
         if file_size > file_mb_limit * 1024 * 1024:
             sys_log.error(f"{func_name} {FAIL_LABEL}: "
@@ -1227,14 +1400,10 @@ def read_log_impl(arguments: dict[str, Any], run_man: RunManager, file_mb_limit:
         """read the log"""
         with open(log_path, 'r', encoding=READ_LOG_ENCODING_DEFAULT) as f:
             log_content = f.read()
-        if log_type == "stdout":
-            clean_line = clean_stdout_log(log_content)
-        elif log_type == "stderr":
-            clean_line = clean_stderr_log(log_content)
+        if log_type == "simulator":
+            clean_line = clean_simulator_log(log_content)
         else:
-            sys_log.error(f"{func_name} {FAIL_LABEL}: Invalid log type: {log_type}")
-            console.print(f"{func_name} {FAIL_LABEL}: Invalid log type: {log_type}", style="bold red")
-            return False, FAIL_LABEL, f"Invalid log type: {log_type}", -1, "(None)"
+            clean_line = clean_stderr_log(log_content)
         total_line_num = len(clean_line)
         """prepare the content"""
         read_line_num: int | None = arguments.get("line_num")

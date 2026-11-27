@@ -38,6 +38,7 @@ Revision:
 2026.8.1-2     Yu Huang      3.6      Support of inserting messages during LLM request, LLM response display and tool calls
 2026.8.15      Yu Huang      3.7      Fix: key listening race condition between subagent spawning and input thread
 2026.8.24      Yu Huang      3.8      Support of image content read-in
+2026.10.5      Yu Huang      3.9      Persist subagent tk/s into summaries.json for resume display
 
 Details:
 ---------
@@ -378,12 +379,12 @@ def check_background_agents(main_ctx: AgentContext) -> bool:
         else:
             msg_content = (
                 f"{SUBAGENT_START_LABEL}\n"
-                f"Background agent {agent_id_str} terminated with status {agent.status.value}.\n"
+                f"Background agent {agent_id_str} terminated with status {agent.status_label}.\n"
                 f"Result: {agent.result or '(There is no results from subagent)'}.\n"
                 f"Error: {agent.error or '(There is no error info from subagent)'}.\n"
                 f"{SUBAGENT_END_LABEL}"
             )
-            sys_log.warning(f"Background agent {agent.agent_id} terminated with status {agent.status.value}.")
+            sys_log.warning(f"Background agent {agent.agent_id} terminated with status {agent.status_label}.")
 
         agent.progress.if_archived = True
         if agent.progress.elapsed_s == 0 and agent.start_time > 0:
@@ -405,6 +406,7 @@ def check_background_agents(main_ctx: AgentContext) -> bool:
                 "elapsed_s": agent.progress.elapsed_s,
                 "input_tokens": agent.progress.input_tokens,
                 "output_tokens": agent.progress.output_tokens,
+                "tk_per_s": agent.progress.tk_per_s,
                 "agent_id": agent.agent_id,
             }
             for tc, agent, _, _ in completed
@@ -476,9 +478,10 @@ def execute_subagents(agent_calls: list[dict[str, Any]], main_ctx: AgentContext,
                 result = {"status": DONE_LABEL, "info": f"(There is no results from subagent)"}
                 sys_log.warning(f"Subagent {agent.agent_id} done, there is no results from subagent")
         elif agent.status == AgentStatus.TIMEOUT:
-            result = {"status": TIMEOUT_LABEL, "info": f"Subagent exceeded configured time limit ({agent.timeout_s:.0f}s). "
+            timeout_s = agent.timeout_s or SUBAGENT_DEFAULT_TIMEOUT_S
+            result = {"status": TIMEOUT_LABEL, "info": f"Subagent exceeded configured time limit ({timeout_s:.0f}s). "
                                                        f"User should set `SUBAGENT_TIMEOUT_S` in {str(AGENT_PATH / AGENT_CONFIGS_PATH)} to increase."}
-            sys_log.warning(f"Subagent {agent.agent_id} exceeded configured time limit ({agent.timeout_s:.0f}s). User should "
+            sys_log.warning(f"Subagent {agent.agent_id} exceeded configured time limit ({timeout_s:.0f}s). User should "
                             f"set `SUBAGENT_TIMEOUT_S` in {str(AGENT_PATH / AGENT_CONFIGS_PATH)} to increase.")
         elif agent.status == AgentStatus.RUNNING and agent.result is None:
             result = {"status": FAIL_LABEL,
@@ -500,11 +503,11 @@ def execute_subagents(agent_calls: list[dict[str, Any]], main_ctx: AgentContext,
                                    f"Details: {agent.error or '(There is no error info from subagent)'}", style="bold red")
         else:
             result = {"status": UNKNOWN_LABEL,
-                      "info": f"Subagent terminated with {agent.status.value} status with unknown reason.",
+                      "info": f"Subagent terminated with {agent.status_label} status with unknown reason.",
                       "result": f"{agent.result or '(There is no results from subagent)'}",
                       "error": f"{agent.error or '(There is no error info from subagent)'}"}
-            sys_log.warning(f"Subagent {agent.agent_id} terminated with {agent.status.value} status with unknown reason.")
-            progress.console.print(f"Subagent {agent.agent_id} terminated with {agent.status.value} status with "
+            sys_log.warning(f"Subagent {agent.agent_id} terminated with {agent.status_label} status with unknown reason.")
+            progress.console.print(f"Subagent {agent.agent_id} terminated with {agent.status_label} status with "
                                    f"unknown reason.", style="bold yellow")
         agent.progress.if_archived = True
         """print per-agent summary (match live display)"""
@@ -522,11 +525,11 @@ def execute_subagents(agent_calls: list[dict[str, Any]], main_ctx: AgentContext,
             "status": agent.progress.status.value,
             "tool_calls_done": agent.progress.tool_calls_done,
             "elapsed_s": agent.progress.elapsed_s,
-            "input_tokens": agent.progress.input_tokens,
-            "output_tokens": agent.progress.output_tokens,
-            "agent_id": agent.agent_id,
-        }
-        for tc, agent in subagents
-    })
+                "input_tokens": agent.progress.input_tokens,
+                "output_tokens": agent.progress.output_tokens,
+                "tk_per_s": agent.progress.tk_per_s,
+                "agent_id": agent.agent_id,
+            }
+            for tc, agent in subagents    })
 
     return messages

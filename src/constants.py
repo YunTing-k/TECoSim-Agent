@@ -22,6 +22,8 @@ Revision:
 2026.9.27      Yu Huang      2.0      Add design status labels (editing/ready) for simulation gating
 2026.9.27      Yu Huang      2.1      Add fork_design/modify_design/submit_design tool name & scratchpad naming constants
 2026.9.27      Yu Huang      2.2      Add design status colors (ready/editing) for /designList
+2026.10.18     Yu Huang      2.3      Add RUN_RUNNING_LABEL for reserved/running simulation runs
+2026.10.18     Yu Huang      2.4      Add RUN_CONFIG_NAME and per-run data/video dir constants
 
 Details:
 ---------
@@ -36,7 +38,7 @@ from pathlib import Path
 """TECoSim Agent Version"""
 TECOSIM_AGENT_MAJOR_VERSION: int = 0
 TECOSIM_AGENT_MINOR_VERSION: int = 3
-TECOSIM_AGENT_UPDATE_VERSION: int = 11
+TECOSIM_AGENT_UPDATE_VERSION: int = 12
 
 """Basic Diles/Dirs"""
 if getattr(sys, 'frozen', False):
@@ -66,6 +68,7 @@ TASKS_NAME: str = "tasks.json"
 WEBFETCH_CACHE_NAME: str = "webfetch_cache.json"
 RUNS_NAME: str = "runs.json"
 DESIGNS_NAME: str = "designs.json"
+RUN_CONFIG_NAME: str = "run.json"
 WECHAT_MEDIA_CACHE_DIR: str = "wechat_cache"
 WECHAT_MEDIA_CACHE_NAME: str = "cdn_cache.json"
 WECHAT_HISTORY_NAME: str = "msg_history.json"
@@ -559,6 +562,9 @@ MCP_TOOL_DESC_CHAR_LIMIT: int =  250
 SIM_DESIGN_NAME: str = "design"
 SIM_RUN_NAME: str = "run"
 SIM_SCRATCHPAD_SUFFIX: str = ".scratchpad"
+SIM_RUN_DATA_DIR_NAME: str = "data"
+SIM_RUN_VIDEO_DIR_NAME: str = "video"
+SIM_RUN_VIDEO_FILE_NAME: str = "output.mp4"
 SIMULATOR_TIMEOUT_DEFAULT_S: int = 3600
 READ_LOG_MAX_LINE: int = 10000
 READ_LOG_ENCODING_DEFAULT: str = "utf-8"
@@ -568,6 +574,7 @@ DESIGN_EDITING_COLOR: str = MARKDOWN_INLINE_CODE_COLOR
 DESIGN_READY_COLOR: str = TASK_COMPLETED_COLOR
 SIM_DESIGN_ENCODING_DEFAULT: str = "utf-8"
 RUN_PENDING_LABEL: str = "PENDING"
+RUN_RUNNING_LABEL: str = "RUNNING"
 RUN_CANCELLED_LABEL: str = "CANCELLED"
 RUN_TIMEOUT_LABEL: str = "TIMEOUT"
 RUN_RUNTIME_ERROR_LABEL: str = "RUNTIME_ERROR"

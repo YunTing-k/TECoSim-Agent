@@ -41,6 +41,7 @@ Revision:
 2026.8.1-2     Yu Huang      3.5      Support of inserting messages during LLM request, LLM response display and tool calls
 2026.8.3       Yu Huang      3.6      Hide the insert box when live exits
 2026.8.31      Yu Huang      3.7      Add number format with unit of K/M/B(G)/T
+2026.10.5      Yu Huang      3.8      Derive usage bar tk/s from the LLM request start/end span & Show per-request tk/s in subagent
 
 Details:
 ---------
@@ -164,6 +165,11 @@ def console_tecosim_agent_info(console: Console):
 def usage_bar(ctx: AgentContext, console: Console, length: int = 20, prefix1: str = "[", prefix2: str = "]"):
     """print the usage bar from the agent context"""
     input_tokens = ctx.last_input_tokens
+    response_time = ctx.llm_request_end_time - ctx.llm_request_start_time
+    if ctx.last_output_tokens > 0 and response_time > 0.0:
+        token_per_second_str = format_number(ctx.last_output_tokens / response_time, 1) + " tk/s"
+    else:
+        token_per_second_str = "? tk/s"
     total_input_tokens = ctx.total_input_tokens
     total_output_tokens = ctx.total_output_tokens
     total_context = ctx.api_configs["MAIN_MODEL_CONTEXT"]
@@ -189,13 +195,19 @@ def usage_bar(ctx: AgentContext, console: Console, length: int = 20, prefix1: st
     bar_str.append(f"↑", style=f"bold {MAJOR_COLOR2}")
     bar_str.append(f" {format_number(total_input_tokens, 1)}, ", style=f"{USAGE_BAR_ENTRY_COLOR}")
     bar_str.append(f"↓", style=f"bold {MAJOR_COLOR1}")
-    bar_str.append(f" {format_number(total_output_tokens, 1)}", style=f"{USAGE_BAR_ENTRY_COLOR}")
+    bar_str.append(f" {format_number(total_output_tokens, 1)} ({token_per_second_str})", style=f"{USAGE_BAR_ENTRY_COLOR}")
 
     console.print(bar_str)
 
 
 class GradientTextColumn(ProgressColumn):
-    """Customized progress column with Text"""
+    """Customized progress column with Text
+
+    NOTE: rich's ``ProgressColumn`` defines ``__call__(self, task)`` plus an abstract
+    ``render(self, task)``. Newer IDEs resolve ``<Subclass>(...)`` against those instead of
+    ``__init__``, producing a false "Unexpected argument / parameter 'task' not filled" warning
+    at every construction site — hence the ``# noinspection PyArgumentList`` comments below.
+    """
     def __init__(self, start_rgb=(100, 100, 100), end_rgb=(255, 255, 255)):
         super().__init__()
         self.start_rgb = start_rgb
@@ -256,6 +268,8 @@ def render_subagent_line(p: SubAgentProgress, running_color: str = "") -> Text:
     line.append(f" {format_number(p.input_tokens, 1)}", style=usage_style)
     line.append(" ↓", style=f"bold {MAJOR_COLOR1}")
     line.append(f" {format_number(p.output_tokens, 1)}", style=usage_style)
+    if p.tk_per_s > 0.0:
+        line.append(f" ({format_number(p.tk_per_s, 1)} tk/s)", style=usage_style)
     is_ended = sv in (AGENT_DONE_LABEL, AGENT_ERROR_LABEL, AGENT_TIMEOUT_LABEL, AGENT_UNKNOWN_LABEL)
     if is_ended and p.tool_calls_done > 0:
         elapsed = p.elapsed_s if p.elapsed_s > 0 else (time.time() - p.start_time if p.start_time > 0 else 0)
@@ -309,6 +323,7 @@ def loading_spinner(func: Callable, *args,
         # The outer spinner's SIGINT handler already injects KeyboardInterrupt into
         # this thread via PyThreadState_SetAsyncExc, so Ctrl+C still works.
         # Just run the function synchronously with a Progress display (no signal ops).
+        # noinspection PyArgumentList
         with Progress(
             GradientTextColumn(start_rgb=hex_to_rgb(MAJOR_COLOR1), end_rgb=hex_to_rgb(MAJOR_COLOR2)),
             SpinnerColumn(spinner_name=spinner, style=MAJOR_COLOR2),
@@ -332,7 +347,7 @@ def loading_spinner(func: Callable, *args,
     stop_event = threading.Event()
     worker_thread: list[threading.Thread | None] = [None]
 
-    def sigint_handler(signum, frame):
+    def sigint_handler(_signum, _frame):
         """SIGINT handler: signal sub-thread and let it handle cleanup if possible"""
         stop_event.set()
         # Inject KeyboardInterrupt into the sub-thread, so tools like
@@ -351,6 +366,7 @@ def loading_spinner(func: Callable, *args,
     # set SIGINT (KeyboardInterrupt) handler with sigint_handler and restore the original handler
     original_handler = signal.signal(signal.SIGINT, sigint_handler)
     try:
+        # noinspection PyArgumentList
         progress = Progress(
             GradientTextColumn(start_rgb=hex_to_rgb(MAJOR_COLOR1), end_rgb=hex_to_rgb(MAJOR_COLOR2)),
             SpinnerColumn(spinner_name=spinner, style=MAJOR_COLOR2),
@@ -425,6 +441,17 @@ def loading_spinner(func: Callable, *args,
             input_thread.busy_thread_ident = None  # busy phase over, clear Ctrl+C forwarding target
 
 
+class BoardProgress(Progress):
+    """``Progress`` that also holds a reference to the outer ``Live`` (see pause_for_permission).
+
+    ``loading_spinner_with_board`` renders inside an outer ``Live``, so the permission TUI needs a handle on it to
+    pause/resume. The attribute is declared here because ``Progress`` (via ``JupyterMixin``) carries an empty
+    ``__slots__``, which makes the IDE treat dynamically attached attributes as unresolved.
+    """
+
+    _outer_live: Live | None = None
+
+
 def loading_spinner_with_board(func: Callable, *args,
                                board: Scoreboard, agent_list: dict[str, SubAgentProgress] | None = None,
                                waiting_desc: str, done_desc: str, intrp_desc: str, fail_desc: str,
@@ -455,16 +482,16 @@ def loading_spinner_with_board(func: Callable, *args,
     else:
         refresh_rate = PROGRESS_DISPLAY_REFRESH_RATE
 
+    # noinspection PyArgumentList
     columns = [
         GradientTextColumn(start_rgb=hex_to_rgb(MAJOR_COLOR1), end_rgb=hex_to_rgb(MAJOR_COLOR2)),
         SpinnerColumn(spinner_name=spinner, style=MAJOR_COLOR2),
         TimeElapsedColumn(),
     ]
-    progress = Progress(*columns, console=console, transient=False, refresh_per_second=refresh_rate)
+    progress = BoardProgress(*columns, console=console, transient=False, refresh_per_second=refresh_rate)
 
-    # Store reference to the outer Live so worker thread can pause/resume it
-    # during permission TUI (see pause_for_permission / resume_from_permission).
-    progress._outer_live = None  # placeholder, set after Live is created
+    # progress._outer_live (declared on BoardProgress) is set to the outer Live below, so the worker
+    # thread can pause/resume it around the permission TUI (see pause_for_permission)
 
     def make_group(show_subagent: bool = True, show_task: bool = True, show_insert: bool = True) -> Group:
         subagent_render = None
@@ -515,7 +542,7 @@ def loading_spinner_with_board(func: Callable, *args,
     stop_event = threading.Event()
     worker_thread: list[threading.Thread | None] = [None]
 
-    def sigint_handler(signum, frame):
+    def sigint_handler(_signum, _frame):
         """SIGINT handler: signal sub-thread and let it handle cleanup"""
         stop_event.set()
         th = worker_thread[0]
@@ -590,7 +617,7 @@ def pause_for_permission(progress):
     is used inside an outer `Live` (as in `loading_spinner_with_board`).
     Instead, operates on the outer Live stored at `progress._outer_live`.
     """
-    outer_live = getattr(progress, '_outer_live', None)
+    outer_live: Live | None = getattr(progress, '_outer_live', None)
     if outer_live is not None:
         # Save original transient value. Only temporarily switch to True
         # (clear on stop) if it's currently False (static text on stop),
@@ -613,9 +640,10 @@ def resume_from_permission(progress):
     erases empty lines and does not overwrite content printed in a
     previous tool cycle (e.g. bash previews, SUCCESS messages).
     """
-    outer_live = getattr(progress, '_outer_live', None)
+    outer_live: Live | None = getattr(progress, '_outer_live', None)
     if outer_live is not None:
-        last_height = getattr(outer_live._live_render, 'last_render_height', 0)
+        live_render = getattr(outer_live, "_live_render", None)
+        last_height = getattr(live_render, "last_render_height", 0)
         for _ in range(last_height):
             progress.console.print()
         outer_live.start()

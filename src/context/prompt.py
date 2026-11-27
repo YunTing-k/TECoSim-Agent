@@ -54,6 +54,10 @@ Revision:
 2026.8.17      Yu Huang      4.8      Simplify the system prompts
 2026.8.24      Yu Huang      4.9      Support of image content read-in
 2026.8.27      Yu Huang      5.0      Modify the reasoning content style and add constants of strong & em style of Markdown rendering
+2026.10.5      Yu Huang      5.1      Add timing for LLM API response & Settle stream latency from the shared
+                                      llm_request_start_time & Read tk_per_s when rebuilding subagent progress on resume
+2026.10.18     Yu Huang      5.2      Sim tools schema: read simulator log / stderr instead of stdout/stderr launch_sim
+                                      run-level video/cuda args and run workspace layout
 
 Details:
 ---------
@@ -62,13 +66,13 @@ message history (save/load JSON to session files with serialization). Handles bo
 token usage tracking, reasoning/content extraction, tool call collection, context limit checking. The streaming display
 (get_stream_render / llm_stream_manage) includes the busy-phase insert bar and forwards Ctrl+C to the main thread.
 Provides DeepSeek reasoning format conversion. Also provides task usage tracking (`update_task_usage`) and task reminder
-generation (`get_task_reminder`).
-for workflow management, with system reminder label display support.
+generation (`get_task_reminder`) for workflow management, with system reminder label display support.
 """
 import os
 import json
 import logging
 import threading
+import time
 import rich.box
 
 from enum import Enum
@@ -158,8 +162,11 @@ def get_agent_guideline_prompts() -> list[dict[str, Any]]:
                 f"multiple revisions — a new revision is created when the design is modified. Designs are created from "
                 f"scratch with default configuration and cannot be deleted.\n"
                 # TODO: Support copy from existing designs and modify existing designs in future versions\n
-                f" - Each simulation produces a `{SIM_RUN_NAME}` with stdout/stderr logs (read via `{TOOL_NAME_READ_LOG}`). Run ids "
-                f"start from 1; runs are read-only and ids are managed automatically.\n"
+                f" - Each simulation produces a `{SIM_RUN_NAME}` with a complete simulator log plus a stderr log (read via "
+                f"`{TOOL_NAME_READ_LOG}`; use log type `simulator` for the complete log and `stderr` for FFmpeg/abort/exception "
+                f"messages). Run ids start from 1; runs are read-only and ids are managed automatically.\n"
+                f" - `{TOOL_NAME_LAUNCH_SIM}` requires `video_in_path` (local file or streaming URL) and `cuda_device`; the run's "
+                f"`run.json`, config snapshot, `data/` and `video/` folders are generated under the run folder.\n"
                 "# User Requirements\n"
                 " - The user primarily requests display panel engineering tasks (panel design, IR drop validation, "
                 "temperature distribution analysis). When given an unclear instruction, consider it in the context of "
@@ -833,8 +840,8 @@ def print_messages(messages: list[dict[str, Any]], ctx: AgentContext, console: C
                             with open(path, "r", encoding="utf-8") as f:
                                 summaries = json.load(f)
                             stats = summaries.get(msg["tool_call_id"])
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        sys_log.error(f"Load summaries of subagents failed with error: {e}")
                     if stats is not None:
                         p = SubAgentProgress(
                             agent_id=stats.get("agent_id", "(Unknown ID)"),
@@ -845,6 +852,7 @@ def print_messages(messages: list[dict[str, Any]], ctx: AgentContext, console: C
                             elapsed_s=stats.get("elapsed_s", 0.0),
                             input_tokens=stats.get("input_tokens", 0),
                             output_tokens=stats.get("output_tokens", 0),
+                            tk_per_s=stats.get("tk_per_s", 0.0),
                             if_archived=True,
                         )
                         console.print(render_subagent_line(p))
@@ -1364,6 +1372,7 @@ def llm_stream_manage(response: Stream[ChatCompletionChunk], ctx: AgentContext, 
             # streaming is consumed by the main thread, so Ctrl+C forwarding targets it
             ctx.in_thread.busy_thread_ident = threading.current_thread().ident
             stack.callback(lambda: setattr(ctx.in_thread, "busy_thread_ident", None))
+        loop_start_time = time.perf_counter()
         for chunk in response:
             if not chunk.choices:
                 continue
@@ -1424,6 +1433,11 @@ def llm_stream_manage(response: Stream[ChatCompletionChunk], ctx: AgentContext, 
             tool_names = [tc["function"]["name"] for tc in collected_tool_calls.values() if tc["function"]["name"].strip()]
             live.update(get_stream_render(collected_reasoning, collected_content, as_md, show_reason, tool_names if tool_names else None,
                                           ctx.in_thread, base_time, stream_color_list, insert_color_list))
+        # settle the timing span opened by client.request_loop_main; fall back to the loop start when the
+        # request did not go through it (e.g. tests)
+        ctx.llm_request_end_time = time.perf_counter()
+        if ctx.llm_request_start_time <= 0.0:
+            ctx.llm_request_start_time = loop_start_time
         # print the final content without orphan lines
         live.update(get_block_render(collected_reasoning, collected_content, as_md, show_reason))
 

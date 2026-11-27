@@ -72,6 +72,8 @@ Revision:
 2026.8.25      Yu Huang      6.1      Add no simulation tools support
 2026.9.27      Yu Huang      6.2      Add design status (editing/ready) gating for launch_sim & expose status in query_design
 2026.9.27      Yu Huang      6.3      Add fork_design/modify_design/submit_design tool
+2026.10.18     Yu Huang      6.4      read_log supports `simulator`/`stderr`; launch_sim description follows simulator.log
+2026.10.18     Yu Huang      6.5      launch_sim takes video_in_path/cuda_device; run.json is generated per run
 
 Details:
 ---------
@@ -2660,7 +2662,7 @@ def check_simulator(ctx: AgentContext, progress: Progress) -> dict[str, Any]:
                     "info": f"Simulator's path {ctx.agent_configs["SIMULATOR_PATH"]} defined in `SIMULATOR_PATH` does not exist"}
 
         """check the executable"""
-        results = subprocess.run([ctx.agent_configs["SIMULATOR_PATH"] + '/TECoSim.exe'],
+        results = subprocess.run([ctx.agent_configs["SIMULATOR_PATH"] + '/TECoSim'],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if results.returncode == 0 and results.stdout is not None:
             sys_log.debug(f"{func_name} {SUCCESS_LABEL}: Simulator is available")
@@ -3074,12 +3076,13 @@ def tool_launch_sim_def() -> dict[str, Any]:
             "name": TOOL_NAME_LAUNCH_SIM,
             "description": f"Run a thermo-electrical simulation through TECoSim on an existing display panel's `{SIM_DESIGN_NAME}`. "
                            f"Only a `{SIM_DESIGN_NAME}` whose status is `{DESIGN_READY_LABEL}` can be simulated. A new `{SIM_RUN_NAME}` "
-                           f"entry is created and the simulator executes with the design's configuration. After completion, simulation "
-                           f"logs can BE read with `{TOOL_NAME_READ_LOG}`\n"
+                           f"entry is created and the simulator executes with the design's configuration plus the run-level video "
+                           f"input and CUDA device. The run's `run.json`, data folder and output video folder are generated under the "
+                           f"run folder. After completion, the simulator log and stderr log can be read with `{TOOL_NAME_READ_LOG}`\n"
                            # f" (TODO: other results reading tools are not implemented).\n"
                            f"This tool will fail if: the target design doesn't exist, the design's status is not `{DESIGN_READY_LABEL}`, "
-                           "the design path is invalid, simulator times out, simulator encounters runtime error, or the simulation "
-                           "is cancelled by the user\n"
+                           "the design path is invalid, `video_in_path` is invalid, simulator times out, simulator encounters runtime "
+                           "error, or the simulation is cancelled by the user\n"
                            "Each run has its own `subject` and `description` to document its purpose.",
             "parameters": {
                 "type": "object",
@@ -3103,8 +3106,18 @@ def tool_launch_sim_def() -> dict[str, Any]:
                         "type": "string",
                         "description": "The detailed purpose or information for this run.",
                     },
+                    "video_in_path": {
+                        "type": "string",
+                        "description": "Video input for this run: a local video file path (must exist) or a streaming URL. "
+                                       "This is stored in the run's generated run.json.",
+                    },
+                    "cuda_device": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "CUDA device index used by this run (stored in run.json).",
+                    },
                 },
-                "required": ["design_id", "design_rev", "subject", "description"],
+                "required": ["design_id", "design_rev", "subject", "description", "video_in_path", "cuda_device"],
                 "additionalProperties": False,
             },
         }
@@ -3122,6 +3135,8 @@ def launch_sim(arguments: dict[str, Any], ctx: AgentContext, progress: Progress)
         token, info = ask_permission_tui(ctx, func_name,
                                          f"launch simulation run under design: {arguments["design_id"]} (rev "
                                          f"{arguments["design_rev"]}). Subject: {arguments["subject"]}\n"
+                                         f"Video in: {arguments.get("video_in_path", "(None)")}\n"
+                                         f"CUDA device: {arguments.get("cuda_device", "(None)")}\n"
                                          f"Description : {arguments["description"]}",
                                          progress.console)
         resume_from_permission(progress)
@@ -3221,10 +3236,12 @@ def tool_read_log_def() -> dict[str, Any]:
         "type": "function",
         "function": {
             "name": TOOL_NAME_READ_LOG,
-            "description": f"Read the stdout or stderr log of a simulation `{SIM_RUN_NAME}`. Results are returned in an XML "
-                           f"wrapper with pipe-separated line numbers starting from 1. The total line count of the log will "
-                           f"always be returned. Use `from_bottom` (50-100 lines) to check for errors; use `offset` for "
-                           f"targeted reads. Avoid reading the entire log (`all`) unless it's known to be short",
+            "description": f"Read the log of a simulation `{SIM_RUN_NAME}`. `simulator` is the complete simulator log; "
+                           f"`stderr` contains FFmpeg/abort/uncaught-exception messages that may not appear in the simulator "
+                           f"log. Results are returned in an XML wrapper with pipe-separated line numbers starting from 1. "
+                           f"The total line count of the log will always be returned. Use `from_bottom` (50-100 lines) to "
+                           f"check for errors; use `offset` for targeted reads. Avoid reading the entire log (`all`) unless "
+                           f"it's known to be short",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -3235,8 +3252,9 @@ def tool_read_log_def() -> dict[str, Any]:
                     },
                     "log_type": {
                         "type": "string",
-                        "enum": ["stdout", "stderr"],
-                        "description": "The type of log to read. stdout or stderr",
+                        "enum": ["simulator", "stderr"],
+                        "description": "The type of log to read. `simulator` (recommended, complete simulator log) or "
+                                       "`stderr` (FFmpeg/abort/exception messages)",
                     },
                     "method": {
                         "type": "string",
